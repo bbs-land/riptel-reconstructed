@@ -703,7 +703,7 @@ open('temp/staged/RIPTEL.EXE','wb').write(d)
 The windowed-launch change (§11.6) additionally appends a `.patch` section and rewrites the
 `CreateWindowExA` call at `0x409900`; that part manipulates PE headers, so it is not a flat byte
 list. The complete, self-checking patcher that applies **all** of the above lives at
-`scripts/patch_riptel.py` in this project.
+`_transform/scripts/patch_riptel.py` in this project.
 
 ---
 

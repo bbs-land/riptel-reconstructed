@@ -12,12 +12,11 @@ version/*/assets/** -text
 *.[rR][iI][pP] -text
 *.[aA][nN][sS] -text
 
-# Other DOS-era text data shipped with the app — all CRLF, kept byte-exact for
-# the same reason (never normalize; store/check out exactly as authored):
+# Other DOS-era app-data text — line endings are significant, so keep byte-exact
+# (never normalize) wherever these files appear:
 #   .FN  field/button text     .MNU menu           .MSE mouse-field overlay
 #   .ENT entry query           .EXT exit query     .RET response text
-#   .DEF definition            .COL color config
-#   .TXT readme/notes          .DIZ FILE_ID.DIZ description
+#   .DEF definition            .COL color config   .DIZ FILE_ID.DIZ description
 *.[fF][nN]     -text
 *.[dD][eE][fF] -text
 *.[rR][eE][tT] -text
@@ -26,8 +25,11 @@ version/*/assets/** -text
 *.[eE][xX][tT] -text
 *.[eE][nN][tT] -text
 *.[cC][oO][lL] -text
-*.[tT][xX][tT] -text
 *.[dD][iI][zZ] -text
+# NOTE: .txt is intentionally NOT byte-exact — treated as normal text (LF in repo),
+# INCLUDING the .txt under _original/ (readme, ICONS/*.TXT). The CRLF fix for any
+# human-readable .txt we ship is applied by the build/staging step as files are copied
+# into temp/staged/, before the installer/packager run — not by git.
 # INI config — Windows convention is CRLF (the original installer wrote CRLF,
 # and WritePrivateProfileString rewrites CRLF on save), so keep byte-exact and
 # never normalize to LF.
@@ -75,3 +77,6 @@ version/*/assets/** -text
 *.[rR][eE][sS] filter=lfs diff=lfs merge=lfs -text
 # RIPtel phonebook (riptel.pho — binary)
 *.[pP][hH][oO] filter=lfs diff=lfs merge=lfs -text
+# Raw binary blobs / patch dumps (e.g. _transform/patch/license.old.bin — byte-exact
+# extracts from the binaries; treat as opaque binary, never normalize line endings)
+*.[bB][iI][nN] filter=lfs diff=lfs merge=lfs -text

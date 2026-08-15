@@ -20,8 +20,8 @@ long-term belongs in `research/` (or `PATCH.md` for user-facing changes).
 
 ## Project layout / where things are (read this coming in fresh)
 
-- **The canonical patches are the two Python scripts** — `scripts/patch_riptel.py`
-  (RIPTEL.EXE) and `scripts/patch_ripscrip.py` (Ripscrip.dll). They read from
+- **The canonical patches are the two Python scripts** — `_transform/scripts/patch_riptel.py`
+  (RIPTEL.EXE) and `_transform/scripts/patch_ripscrip.py` (Ripscrip.dll). They read from
   `_original/files/` and emit patched binaries. They need the `keystone-engine` assembler.
   Everything the app does differently from stock is defined there; treat them as the source
   of truth.

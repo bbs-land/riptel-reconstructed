@@ -5,7 +5,7 @@ Durable RE findings for the RIPtel 3.1 patch project. This is the permanent reco
 installer manifest lives in `./install-findings.md`.
 
 The **canonical source of truth for every code patch is the two patcher scripts**:
-`../scripts/patch_riptel.py` (RIPTEL.EXE) and `../scripts/patch_ripscrip.py` (Ripscrip.dll).
+`../_transform/scripts/patch_riptel.py` (RIPTEL.EXE) and `../_transform/scripts/patch_ripscrip.py` (Ripscrip.dll).
 The addresses below document what those scripts do and why. If a script and this doc
 disagree, the script wins — update this doc.
 
@@ -26,7 +26,7 @@ DPI-aware, and **scales its RIP graphics cleanly to any window size** (supersamp
 
 ## Toolchain / paths (recreate as needed)
 
-- **Patchers:** `../scripts/patch_riptel.py`, `../scripts/patch_ripscrip.py` — need `keystone-engine`.
+- **Patchers:** `../_transform/scripts/patch_riptel.py`, `../_transform/scripts/patch_ripscrip.py` — need `keystone-engine`.
 - **keystone venv:** `python3 -m venv <SCRATCH>/venv && <SCRATCH>/venv/bin/pip install keystone-engine`.
 - **Disassembly:** `objdump -d` of the `_original/files/` binaries (AT&T). Note objdump misaligns in
   a few data-adjacent spots (e.g. around 0x10065431) — disassemble from the exact file
@@ -41,8 +41,8 @@ DPI-aware, and **scales its RIP graphics cleanly to any window size** (supersamp
 ## Build + test (Wine)
 
 ```
-$SCRATCH/venv/bin/python scripts/patch_riptel.py   _original/files/RIPTEL.EXE   out/RIPTEL.EXE
-$SCRATCH/venv/bin/python scripts/patch_ripscrip.py _original/files/Ripscrip.dll out/Ripscrip.dll
+$SCRATCH/venv/bin/python _transform/scripts/patch_riptel.py   _original/files/RIPTEL.EXE   out/RIPTEL.EXE
+$SCRATCH/venv/bin/python _transform/scripts/patch_ripscrip.py _original/files/Ripscrip.dll out/Ripscrip.dll
 # Wine prefix (Windows 7, NO ctl3d32 in system32/syswow64), bottles runner soda-11.0-5:
 R=~/.var/app/com.usebottles.bottles/data/bottles/runners/soda-11.0-5
 export WINEPREFIX=$SCRATCH/wt3 WINEDLLOVERRIDES="ctl3d32=n" WINEDEBUG=-all
@@ -74,7 +74,7 @@ cd "$APP"; setsid "$R/bin/wine" RIPTEL.EXE "telnet://vert.synchro.net" </dev/nul
 
 ---
 
-## Patch reference — RIPTEL.EXE  (`scripts/patch_riptel.py`; .text VMA→file = VMA−0xC00)
+## Patch reference — RIPTEL.EXE  (`_transform/scripts/patch_riptel.py`; .text VMA→file = VMA−0xC00)
 
 Cracks & cosmetics:
 - `isRegistered()`@0x40448a → always 1: NOP the 4 reject branches 0x404492/0x40449a/0x4044a2/0x4044b4 (`74 xx`→`90 90`). Removes registration AND the 60-day bomb (expiry is gated behind isReg at 33 sites).
@@ -96,7 +96,68 @@ Injected `.patch` section @ VMA **0x495000** (RVA 0x95000, chars 0x60000020):
 - Redirects: CreateWindowExA call @0x409900 → create_stub; lpfnWndProc operand @0x40989f: 0x407345 → hook.
 - Key IATs: GetSystemMetrics 0x45b904, CreateWindowExA 0x45b9ac, GetClientRect 0x45b908, GetWindowRect 0x45b8f8, MoveWindow 0x45b94c, GetWindowLongA 0x45b9a0, ShowWindow 0x45b91c, InvalidateRect 0x45b9ec, GetModuleHandleA 0x45b670, GetProcAddress 0x45b72c. Orig wndproc 0x407345; screen-dim globals 0x43e67c/0x43e680; class-style imm @0x409898 (kept 0x23 = CS_HREDRAW|VREDRAW).
 
-## Patch reference — Ripscrip.dll  (`scripts/patch_ripscrip.py`; STAGE_W,STAGE_H=1280,960)
+## Embedded license / EULA text (RIPTEL.EXE) — for replacing the License modal
+
+The text shown by the License modal (`TGMENU_LICENSE`) is **one NUL-terminated C string** in
+`.data`, not a resource and not length-prefixed. It is a combined block:
+`"RIPtel Visual Telnet v3.1, a RIPscrip-enabled Telnet Browser\r\nCopyright (c) 1997…"` +
+contact info + `DISCLAIMER` + the full EULA (sections 1–18 + Exhibit A (a)–(l)).
+
+| Item | Value |
+|---|---|
+| String start | file **0x3d7b4** → VMA **0x43ffb4** |
+| String end (NUL) | file **0x45451** |
+| Length | **31,901 bytes** (incl. header; the `DISCLAIMER…` EULA proper starts at file 0x3d99c / VMA 0x44019c) |
+| Referenced by | a **single pointer** in `.data` at file **0x4545c** (VMA **0x447c5c**), value `0x43ffb4` |
+| Encoding | pure 7-bit ASCII (⇒ identical as ASCII / UTF-8 / CP1252), **CRLF** line endings |
+| Reads until | the NUL (C string); nothing hardcodes the length |
+
+**Capture:** `_original/LICENSE.TXT` (the original TeleGrafix EULA © 1997 TeleGrafix
+Communications Inc.), kept as the record of the stock license. It is the EULA proper
+(`DISCLAIMER` … Exhibit A), i.e. from file 0x3d99c — it does **not** include the leading
+title/copyright/contact header (0x3d7b4–0x3d99c) that shares the same C string. The repo copy
+is stored **LF-terminated**, with **one line per paragraph** (same paragraph structure as the
+binary, just LF instead of CRLF). Only the line endings differ from the embedded string.
+
+### Replacing it
+- **Shorter — in place (simplest).** Overwrite from file 0x3d7b4 with the new text + a `\0`; the
+  modal stops at the NUL. **Zero the slack** from the new NUL up to 0x45451 so the old EULA
+  doesn't linger. No pointer edit, no offset shifts, file size unchanged.
+- **Longer / any length — relocate + repoint.** Put the new string in the appended `.patch`
+  section (VMA 0x495000) and change the single pointer at file 0x4545c (VMA 0x447c5c) to the new
+  VMA. Same repoint pattern as the About-name string (§ Cracks & cosmetics).
+- **Do NOT grow in place:** only ~11 bytes of slack sit between the NUL (0x45451) and the pointer
+  table at 0x4545c — writing past 0x45451 corrupts `.data`.
+
+### ⚠ Line-ending requirement for any future replacement
+`_original/LICENSE.TXT` is **LF**; the modal is a Windows control and expects **CRLF**. Any
+replacement (this file, or an LF-authored notice) must be **converted LF→CRLF, then
+NUL-terminated**, kept **7-bit ASCII** (equivalently CP1252) — **no BOM**. In the patcher, do it
+in Python (not sed, which mishandles this):
+
+```python
+blob = text.replace('\r\n','\n').replace('\n','\r\n').encode('ascii') + b'\x00'
+```
+
+The current `LICENSE.TXT` keeps one line per paragraph, so no unwrapping is needed — only the
+LF→CRLF conversion above. (If you ever hard-wrap it for readability, you must also unwrap the
+soft breaks first — join adjacent non-blank lines, keeping blank lines as paragraph separators —
+before the CRLF conversion.) Injection target: overwrite at file 0x3d99c (EULA proper) or
+0x3d7b4 (incl. header), or relocate + repoint per above.
+
+### Patch artifacts (dialog replacement)
+- `_transform/patch/license.old.bin` — the **original** embedded EULA, byte-exact (file
+  0x3d99c → NUL, 31,413 B, CRLF, no NUL). Reference / verification blob.
+- `_transform/patch/license.new.bin` — the **replacement** dialog text (from
+  `_transform/both/license.txt` = the combined ISC + rights notice), already dialog-ready:
+  CRLF, one line per paragraph, 7-bit ASCII, **NUL-terminated**, ~1.3 KB. Fits the original
+  slot with room to spare → in-place replacement works; relocate+repoint also fine.
+- The `.new.bin` contains **no title/copyright/contact header**. To show only the new notice,
+  inject at the full-string start **0x3d7b4** (where the pointer aims) or relocate+repoint; if
+  injected at 0x3d99c the original title/copyright/contact lines remain above it.
+- `.bin` is LFS-tracked, byte-exact (`.gitattributes`), so no line-ending drift.
+
+## Patch reference — Ripscrip.dll  (`_transform/scripts/patch_ripscrip.py`; STAGE_W,STAGE_H=1280,960)
 
 Injected `.patch` section @ VMA **0x100a1000** (RVA 0xa1000, chars 0xE0000020 RWX — globals written). Stub order: `gcr_hook`, `present_hook`, `inval_hook`, `invp_hook`, `xor_on_canvas`(0x100a11f4), `caret_hook`(0x100a122c), `caret_reset`(0x100a1348), `killfocus_hook`, `my_loadcursor`.
 

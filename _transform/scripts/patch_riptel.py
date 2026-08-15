@@ -2,10 +2,12 @@
 """
 RIPtel 3.1 RIPTEL.EXE patcher.
 
-Applies (see research/install-findings.md sections 11 and 13):
+Applies (see research/install-findings.md sections 11 and 13,
+and research/reverse-engineering.md for the license-string details):
   - registration block removal + 60-day time-bomb removal (isRegistered -> 1)
   - registered user = "RIPtel User"
   - high-resolution performance nag suppression
+  - License-modal text replaced with ../patch/license.new.bin (project notice)
   - windowed launch: content 1280x960 (fallback 800x600), centered in work area
   - window-proc subclass: rescale-on-resize with a 250 ms debounced repaint, 4:3 aspect lock
   - screen-center all top-level dialogs that were template-positioned
@@ -13,7 +15,7 @@ Applies (see research/install-findings.md sections 11 and 13):
 Requires the `keystone-engine` assembler for the injected code section.
 Usage:  patch_riptel.py <in RIPTEL.EXE> <out RIPTEL.EXE>
 """
-import sys, shutil, struct
+import sys, shutil, struct, os
 
 def build(src, dst):
     shutil.copyfile(src, dst)
@@ -42,6 +44,33 @@ def build(src, dst):
 
     # ---- 3) suppress high-res performance nag ----
     patch(T(0x409e07), bytes([0x7c, 0x4b]), bytes([0xeb, 0x4b]), "video-nag jl->jmp")
+
+    # ---- 3b) replace the License-modal text with the project notice ----
+    #   The License modal shows ONE NUL-terminated C string in .data at VMA 0x43ffb4 (file
+    #   0x3d7b4): original title/copyright/contact + DISCLAIMER + full TeleGrafix EULA, ending
+    #   at the NUL @VMA 0x447c51 (file 0x45451). A single pointer variable @VMA 0x447c5c
+    #   (file 0x4545c) -> 0x43ffb4, loaded by exactly one code site (mov eax,[0x447c5c] @0x40a474)
+    #   which serves BOTH the first-load display and the Help > Software license menu command.
+    #   So an in-place overwrite here changes the text on every path. We keep the pointer as-is
+    #   and zero the trailing slack so no original text lingers. Do NOT write past the NUL: only
+    #   ~11 bytes separate it from the pointer table. (See research/reverse-engineering.md.)
+    lic_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'patch', 'license.new.bin')
+    lic = open(lic_path, 'rb').read()
+    assert not lic.startswith(b'version https://git-lfs'), \
+        "license.new.bin is an unresolved Git-LFS pointer; run `git lfs pull`"
+    assert lic[-1:] == b'\x00', "license.new.bin must be NUL-terminated"
+    LIC_START = D(0x43ffb4)                 # file 0x3d7b4 (string start)
+    LIC_NUL   = D(0x447c51)                 # file 0x45451 (original terminator)
+    slot = LIC_NUL - LIC_START + 1          # bytes available, incl. the terminator slot
+    assert bytes(d[LIC_START:LIC_START+20]) == b'RIPtel Visual Telnet', "license string moved?"
+    assert d[LIC_NUL] == 0, "license terminator not at file 0x%x" % LIC_NUL
+    assert bytes(d[D(0x447c5c):D(0x447c5c)+4]) == (0x43ffb4).to_bytes(4, 'little'), \
+        "license pointer @0x447c5c changed?"
+    assert len(lic) <= slot, "license.new.bin (%d B) exceeds the %d B slot" % (len(lic), slot)
+    d[LIC_START:LIC_START+len(lic)] = lic
+    d[LIC_START+len(lic):LIC_NUL+1] = b'\x00' * (slot - len(lic))
+    print("  [ok] license modal -> license.new.bin (%d B; %d B slack zeroed, ptr unchanged)"
+          % (len(lic), slot - len(lic)))
 
     # ---- 4) keep CS_HREDRAW|CS_VREDRAW (0x23) so a resize invalidates the whole client,
     #         letting the DLL's StretchBlt present re-scale on every size change. (no-op patch) ----
