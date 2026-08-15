@@ -1,0 +1,62 @@
+# Introduction
+
+Hello claude, I'm Michael. I'm an engineer tasks with reverse-engineering an existing old windows based application with a missing source in order to remove a registration block as well as any date/time based execution bomb where the application stops functioning when unregistered. I would like to remove the registration checks as well as set the registered user to "RIPtel User" in the application.
+
+I am running under linux, but you can leverage wine in order to run any processes you need. I have bottles installed as a flatpack with the bottles diretory set to `~/bottles/` if that helps as well.
+
+The installer installs under `C:\Program Files (x86)\RIPtel` - I'm going to want to create a new intaller that installs to it goes into `%LocalAppData%\Programs\RIPtel` since the app wants to write files to its' own directory. This doesn't work with modern windows. Will also want to add shortcust for the help files that already get installed as well as an in-application shortcuts folder for the RIPtel dictory opening with explorer... so it's easier to get to..
+
+## Original Package Contents
+
+## Tasks
+
+See `TODO.md` for open tasks (GFM checkboxes). When a task is finished, check it and
+**move the entry into `DONE.md`** (keep TODO.md to the remaining work).
+
+`DONE.md` is **NOT checked in** and may be cleared/removed from time to time — like
+`WORKING.md`, it is transitional: an in-flight status log so the maintainer can review what
+workers have completed. Do not rely on it as a permanent record; anything worth keeping
+long-term belongs in `research/` (or `PATCH.md` for user-facing changes).
+
+## Project layout / where things are (read this coming in fresh)
+
+- **The canonical patches are the two Python scripts** — `scripts/patch_riptel.py`
+  (RIPTEL.EXE) and `scripts/patch_ripscrip.py` (Ripscrip.dll). They read from
+  `_original/files/` and emit patched binaries. They need the `keystone-engine` assembler.
+  Everything the app does differently from stock is defined there; treat them as the source
+  of truth.
+- **`_original/` — DO NOT TOUCH.** Pristine source inputs, kept read-only for reference and
+  rebuilds:
+  - `_original/files/` — unpatched-but-relocatable payload (the patch input; formerly
+    `staging/`). `Ctl3d32.dll` here has its 1-byte app-local fix already baked in (not done
+    by a script).
+  - `_original/installer/` — the original Wise installer `RTEL3100.EXE` (formerly
+    `installer/`), catalogued in `research/install-findings.md`.
+    Do not edit, overwrite, or regenerate anything under `_original/`; patchers only read from
+    it and write elsewhere (`temp/staged/`, scratch).
+- `temp/staged/` — intended deliverable. NOTE: as of now it still holds the OLD pre-scaling
+  binaries; the current patched EXE/DLL have not been copied in yet (see TODO "Deliverable").
+- `PATCH.md` (repo root) — the end-user changelog (what changed, plain language).
+- `research/` — durable RE findings (checked in): `research/reverse-engineering.md`
+  (full patch/address reference, build+test, engine facts, the full-screen hint-bug model)
+  and `research/install-findings.md` (installer manifest, INI, registry, CTL3D32).
+- `DONE.md` — completed tasks moved out of TODO.md. **Transitional; NOT committed** (in
+  `.gitignore`) and may be cleared periodically — an in-flight status log for the maintainer,
+  not a permanent record.
+- `WORKING.md` — **transient session checkpoint; NOT to be committed.** Anything worth
+  keeping belongs in `research/` instead.
+- RIPscrip protocol spec (the user's separate in-progress RE, this app is the canonical
+  interpretation): `/home/tracker1/src/github.com/bbs-land/remote-imaging-protocol (original)/version/3.x/ripscrip/`.
+
+## Current status (high level)
+
+Done: registration/time-bomb removed, registered as "RIPtel User", CTL3D32 app-local,
+windowed centered/resizable 4:3, supersampled RIP scaling (1280×960 stage → StretchBlt),
+caret + client-cursor scaling, deferred resize, DPI-aware, Alt+Enter full-screen, misc
+cosmetics. Open: a full-screen-only rollover-status-line accumulation bug, the 80×25
+terminal region, and packaging (copy current binaries to `temp/staged/`, build the per-user
+installer, HLP→HTML). See `DONE.md` / `TODO.md`.
+
+Build + test commands and the Wine setup are in `research/reverse-engineering.md`.
+The user runs the live app on `DISPLAY=:1` and gives feedback in real time — prefer the
+`telnet://host` launch arg over typing (shared-display keystrokes collide).

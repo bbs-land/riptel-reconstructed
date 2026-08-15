@@ -23,15 +23,14 @@ git lfs pull
 
 ## Layout
 
-| Path | What |
-|------|------|
-| `_original/` | **DO NOT TOUCH** — pristine inputs: `files/` (payload the patchers read) + `installer/` (original Wise installer). |
-| `scripts/` | Canonical patchers `patch_riptel.py` / `patch_ripscrip.py` (need `keystone-engine`). Source of truth for every change. |
-| `research/` | Durable RE record: `reverse-engineering.md` (patches, addresses, build+test) and `install-findings.md`. |
-| `PATCH.md` | End-user changelog (plain language). |
-| `TODO.md` / `DONE.md` | Open / completed tasks. |
-| `dirs/` | Read-only before/after Wine-bottle reference (never edited). |
-| `temp/` | Build output (e.g. `temp/staged/`). **Git-ignored.** |
+| Path                  | What                                                                                                                   |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `_original/`          | **DO NOT TOUCH** — pristine inputs: `files/` (payload the patchers read) + `installer/` (original Wise installer).     |
+| `scripts/`            | Canonical patchers `patch_riptel.py` / `patch_ripscrip.py` (need `keystone-engine`). Source of truth for every change. |
+| `research/`           | Durable RE record: `reverse-engineering.md` (patches, addresses, build+test) and `install-findings.md`.                |
+| `PATCH.md`            | End-user changelog (plain language).                                                                                   |
+| `TODO.md` / `DONE.md` | Open / completed tasks.                                                                                                |
+| `temp/`               | Build output (e.g. `temp/staged/`). **Git-ignored.**                                                                   |
 
 ## Build
 

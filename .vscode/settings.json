@@ -1,0 +1,9 @@
+{
+  // build output (regenerated, git-ignored) — keep out of search + file watcher
+  "search.exclude": {
+    "temp": true
+  },
+  "files.watcherExclude": {
+    "**/temp/**": true
+  }
+}

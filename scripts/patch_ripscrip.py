@@ -1,0 +1,651 @@
+#!/usr/bin/env python3
+"""
+Ripscrip.dll patcher — supersampled scaling.
+
+Makes the RIP engine render its whole display into a fixed 3840x2880 (4:3, 6x the
+640x480 virtual space) offscreen canvas, then StretchBlt-downscales that to the
+actual window on present. Rendering is therefore always downscale = crisp.
+
+Patches:
+  A. display-resize (0x10033ad8): after GetClientRect, force the engine's display
+     RECT to 0,0,3840,2880 so the canvas + all engine coords are 3840x2880.
+  B. present (0x1000456f): BitBlt -> StretchBlt(dest=paint rect, src=0,0,3840,2880)
+     with SetStretchBltMode(HALFTONE).
+
+Requires keystone-engine.  Usage: patch_ripscrip.py <in> <out>
+"""
+import sys, shutil, struct
+
+STAGE_W, STAGE_H = 1280, 960
+
+def build(src, dst):
+    shutil.copyfile(src, dst)
+    d = bytearray(open(dst, 'rb').read())
+    pe = struct.unpack('<I', d[0x3c:0x40])[0]
+    IMAGEBASE = struct.unpack('<I', d[pe+24+28:pe+24+32])[0]
+    T = lambda va: file_off(d, va)   # VA -> file offset
+
+    def patch(off, old, new, label):
+        assert bytes(d[off:off+len(old)]) == bytes(old), \
+            "%s: want %s @0x%x got %s" % (label, bytes(old).hex(), off, bytes(d[off:off+len(old)]).hex())
+        d[off:off+len(new)] = new
+        print("  [ok] %-30s @0x%06x %s->%s" % (label, off, bytes(old).hex(), bytes(new).hex()))
+
+    from keystone import Ks, KS_ARCH_X86, KS_MODE_32
+    ks = Ks(KS_ARCH_X86, KS_MODE_32)
+
+    # placement of the injected .patch section
+    def align(v, a): return (v + a - 1) & ~(a - 1)
+    nsec = struct.unpack('<H', d[pe+6:pe+8])[0]
+    optsz = struct.unpack('<H', d[pe+20:pe+22])[0]
+    sectab = pe + 24 + optsz
+    SECT_ALIGN = struct.unpack('<I', d[pe+24+32:pe+24+36])[0]
+    FILE_ALIGN = struct.unpack('<I', d[pe+24+36:pe+24+40])[0]
+    lva = lv = 0
+    for i in range(nsec):
+        o = sectab + 40*i
+        va = struct.unpack('<I', d[o+12:o+16])[0]; vs = struct.unpack('<I', d[o+8:o+12])[0]
+        if va > lva: lva, lv = va, vs
+    SECT_RVA = align(lva + lv, SECT_ALIGN)
+    SECT_VA = IMAGEBASE + SECT_RVA
+
+    # globals (interDC, interBmp, hwnd) live at a fixed offset in the section, past the code
+    G_INTERDC = SECT_VA + 0x800
+    G_INTERBMP = SECT_VA + 0x804
+    G_HWND = SECT_VA + 0x808
+    TW, TH = STAGE_W*3, STAGE_H*3   # nearest-triple intermediate size for upscale supersampling
+
+    # ---- stub A: GetClientRect hook -> force display RECT to 0,0,STAGE_W,STAGE_H,
+    #      and capture the hwnd early (before any content render) for the invalidate stubs ----
+    gcr_hook = """
+        mov  eax, [esp+4]
+        mov  [0x%x], eax
+        push dword ptr [esp+8]
+        push dword ptr [esp+8]
+        call dword ptr [0x10096644]
+        mov  eax, [esp+8]
+        mov  dword ptr [eax], 0
+        mov  dword ptr [eax+4], 0
+        mov  dword ptr [eax+8], %d
+        mov  dword ptr [eax+12], %d
+        ret  8
+    """ % (G_HWND, STAGE_W, STAGE_H)
+    a = bytes(ks.asm(gcr_hook, SECT_VA)[0])
+    HOOK_B = align(SECT_VA + len(a), 4)
+    pad = b'\x90' * (HOOK_B - (SECT_VA + len(a)))
+
+    # globals (interDC, interBmp, hwnd) live at a fixed offset in the section, past the code
+    G_INTERDC = SECT_VA + 0x800
+    G_INTERBMP = SECT_VA + 0x804
+    G_HWND = SECT_VA + 0x808
+    # G_CARETW @+0x80c, G_CARETH @+0x810 (defined near caret_hook)
+    # G_RESIZING @+0x814: set to 1 by RIPTEL.EXE's wndproc between WM_ENTERSIZEMOVE and
+    #   WM_EXITSIZEMOVE so we SKIP the (expensive) scaled present during an interactive resize
+    #   drag, then repaint once cleanly on release. The EXE writes this absolute address directly
+    #   (the DLL loads at its preferred base 0x10000000), so this offset is a HARD contract with
+    #   patch_riptel.py — keep SECT_VA == 0x100a1000 (asserted below).
+    G_RESIZING = SECT_VA + 0x814
+    assert G_RESIZING == 0x100a1814, "G_RESIZING moved; update RIPTEL.EXE wndproc_hook to match"
+    TW, TH = STAGE_W*3, STAGE_H*3   # nearest-triple intermediate size for upscale supersampling
+
+    # ---- stub B: present -> 4:3-letterboxed StretchBlt, nearest-3x supersample on upscale ----
+    # esi = RIP instance at the call site; hwnd=[esi+0x66]; hdcDest=arg1(+8), hdcSrc=arg6(+0x1c)
+    #   Skip entirely while a resize drag is in progress (G_RESIZING) — the window is repainted
+    #   once when the drag ends.
+    present_hook = """
+        cmp  dword ptr [0x%x], 0
+        jz   pres_go
+        ret  36
+    pres_go:
+        push ebp
+        mov  ebp, esp
+        sub  esp, 48
+        push ebx
+        push edi
+        mov  eax, [esi+0x66]
+        mov  [0x%x], eax
+        lea  eax, [ebp-16]
+        push eax
+        push dword ptr [esi+0x66]
+        call dword ptr [0x10096644]
+        mov  ecx, [ebp-8]
+        mov  edx, [ebp-4]
+        mov  eax, ecx
+        lea  eax, [eax+eax*2]
+        mov  ebx, edx
+        shl  ebx, 2
+        cmp  eax, ebx
+        jl   letterbox
+        mov  [ebp-32], edx
+        mov  eax, edx
+        shl  eax, 2
+        cdq
+        mov  ebx, 3
+        idiv ebx
+        mov  [ebp-28], eax
+        mov  ebx, ecx
+        sub  ebx, eax
+        sar  ebx, 1
+        mov  [ebp-20], ebx
+        mov  dword ptr [ebp-24], 0
+        jmp  havedest
+    letterbox:
+        mov  [ebp-28], ecx
+        mov  eax, ecx
+        lea  eax, [eax+eax*2]
+        sar  eax, 2
+        mov  [ebp-32], eax
+        mov  ebx, edx
+        sub  ebx, eax
+        sar  ebx, 1
+        mov  [ebp-24], ebx
+        mov  dword ptr [ebp-20], 0
+    havedest:
+        push 0x42
+        push dword ptr [ebp-4]
+        push dword ptr [ebp-8]
+        push 0
+        push 0
+        push dword ptr [ebp+8]
+        call dword ptr [0x100963ec]
+    nofill:
+        push 4
+        push dword ptr [ebp+8]
+        call dword ptr [0x10096458]
+        cmp  dword ptr [ebp-28], %d
+        jle  direct
+        mov  eax, [0x%x]
+        test eax, eax
+        jnz  haveinter
+        push dword ptr [ebp+8]
+        call dword ptr [0x100964a0]
+        mov  [0x%x], eax
+        push %d
+        push %d
+        push dword ptr [ebp+8]
+        call dword ptr [0x10096460]
+        mov  [0x%x], eax
+        push eax
+        push dword ptr [0x%x]
+        call dword ptr [0x100963c0]
+        push 3
+        push dword ptr [0x%x]
+        call dword ptr [0x10096458]
+    haveinter:
+        push 0x00cc0020
+        push %d
+        push %d
+        push 0
+        push 0
+        push dword ptr [ebp+0x1c]
+        push %d
+        push %d
+        push 0
+        push 0
+        push dword ptr [0x%x]
+        call dword ptr [0x10096488]
+        push 0x00cc0020
+        push %d
+        push %d
+        push 0
+        push 0
+        push dword ptr [0x%x]
+        push dword ptr [ebp-32]
+        push dword ptr [ebp-28]
+        push dword ptr [ebp-24]
+        push dword ptr [ebp-20]
+        push dword ptr [ebp+8]
+        call dword ptr [0x10096488]
+        jmp  presentdone
+    direct:
+        push 0x00cc0020
+        push %d
+        push %d
+        push 0
+        push 0
+        push dword ptr [ebp+0x1c]
+        push dword ptr [ebp-32]
+        push dword ptr [ebp-28]
+        push dword ptr [ebp-24]
+        push dword ptr [ebp-20]
+        push dword ptr [ebp+8]
+        call dword ptr [0x10096488]
+    presentdone:
+        pop  edi
+        pop  ebx
+        mov  esp, ebp
+        pop  ebp
+        ret  36
+    """ % (G_RESIZING, G_HWND, STAGE_W,
+           G_INTERDC, G_INTERDC, TH, TW, G_INTERBMP, G_INTERDC, G_INTERDC,
+           STAGE_H, STAGE_W, TH, TW, G_INTERDC,
+           TH, TW, G_INTERDC,
+           STAGE_H, STAGE_W)
+    b = bytes(ks.asm(present_hook, HOOK_B)[0])
+    INVAL_VA = align(HOOK_B + len(b), 4)
+    pad2 = b'\x90' * (INVAL_VA - (HOOK_B + len(b)))
+
+    # ---- stub C: InvalidateRect -> force whole-window (NULL rect) so partial engine
+    #      invalidations (in 1280x960 coords) don't land mis-scaled in the window ----
+    inval_hook = """
+        push dword ptr [esp+12]
+        push 0
+        push dword ptr [esp+12]
+        call dword ptr [0x1009665c]
+        ret  12
+    """
+    c = bytes(ks.asm(inval_hook, INVAL_VA)[0])
+    INVP_VA = align(INVAL_VA + len(c), 4)
+    pad3 = b'\x90' * (INVP_VA - (INVAL_VA + len(c)))
+
+    # ---- stub D: incremental canvas->window blit -> invalidate whole window instead,
+    #      so live/incremental content is presented (scaled) by the WM_PAINT StretchBlt hook ----
+    invp_hook = """
+        push 0
+        push 0
+        push dword ptr [0x%x]
+        call dword ptr [0x1009665c]
+        ret  36
+    """ % G_HWND
+    e = bytes(ks.asm(invp_hook, INVP_VA)[0])
+    XOC_VA = align(INVP_VA + len(e), 4)
+    pad4 = b'\x90' * (XOC_VA - (INVP_VA + len(e)))
+
+    # ---- stub F: XOR overlay (cursor / selection) -> invert on the CANVAS DC, then run the
+    #      engine's own canvas->window mirror helper (0x10013c69), whose blit we redirected to
+    #      InvalidateRect. Net effect: the overlay is drawn into the 1280x960 canvas and reaches
+    #      the window through the scaled StretchBlt present, so it stays put/visible at any size.
+    #      Called as: push <rect>; push <instance>; call xor_on_canvas   (=> [esp+4]=inst, [esp+8]=rect)
+    #      canvas DC = [[inst+0x22]]+0x6c ; InvertRect IAT 0x100966dc ; mirror helper 0x10013c69.
+    xor_on_canvas = """
+        mov  edx, [esp+4]
+        mov  ecx, [esp+8]
+        mov  eax, [edx+0x22]
+        mov  eax, [eax]
+        mov  eax, [eax+0x6c]
+        push ecx
+        push eax
+        call dword ptr [0x100966dc]
+        mov  edx, [esp+4]
+        mov  ecx, [esp+8]
+        mov  eax, [edx+0x22]
+        mov  eax, [eax]
+        mov  eax, [eax+0x6c]
+        push ecx
+        push eax
+        push edx
+        call 0x10013c69
+        add  esp, 12
+        ret  8
+    """
+    f = bytes(ks.asm(xor_on_canvas, XOC_VA)[0])
+    CARET_VA = align(XOC_VA + len(f), 4)
+    pad5 = b'\x90' * (CARET_VA - (XOC_VA + len(f)))
+
+    # ---- stub G: SetCaretPos scaler + size scaler. The engine positions the caret in 1280x960
+    #      stage coords and (via CreateCaret) sizes it to one native cell in stage px, but the OS
+    #      draws the caret in window client coords at fixed pixel size — so after a resize it lands
+    #      off the client AND is the wrong size. This hook (called in place of SetCaretPos, with
+    #      edi=RIP instance still live from fn 0x10018c90) remaps X,Y through the present's 4:3 dest
+    #      transform, and — only when the scaled cell size changes (i.e. after a resize) — destroys
+    #      the caret and recreates it as a SOLID block at the scaled size (no bitmap => Windows honors
+    #      w/h). Skipping when unchanged means no per-keystroke flicker and the native reverse-video
+    #      bitmap caret is kept at 1:1.  native cell = [[edi+0x46]+0x4c] x [[edi+0x46]+0x56].
+    #      IATs: GetClientRect 0x10096644, DestroyCaret 0x10096650, CreateCaret 0x1009664c,
+    #      SetCaretPos 0x100966c8.  dest: dx=[ebp-20] dy=[ebp-24] dw=[ebp-28] dh=[ebp-32];
+    #      scaledW=[ebp-36] scaledH=[ebp-40].  args (stdcall): [ebp+8]=X_stage, [ebp+12]=Y_stage.
+    G_CARETW = SECT_VA + 0x80c
+    G_CARETH = SECT_VA + 0x810
+    caret_hook = """
+        push ebp
+        mov  ebp, esp
+        sub  esp, 48
+        push ebx
+        push esi
+        lea  eax, [ebp-16]
+        push eax
+        push dword ptr [0x%x]
+        call dword ptr [0x10096644]
+        mov  ecx, [ebp-8]
+        mov  edx, [ebp-4]
+        mov  eax, ecx
+        lea  eax, [eax+eax*2]
+        mov  ebx, edx
+        shl  ebx, 2
+        cmp  eax, ebx
+        jl   caret_fitw
+        mov  [ebp-32], edx
+        mov  eax, edx
+        shl  eax, 2
+        cdq
+        mov  ebx, 3
+        idiv ebx
+        mov  [ebp-28], eax
+        mov  ebx, ecx
+        sub  ebx, eax
+        sar  ebx, 1
+        mov  [ebp-20], ebx
+        mov  dword ptr [ebp-24], 0
+        jmp  caret_have
+    caret_fitw:
+        mov  [ebp-28], ecx
+        mov  eax, ecx
+        lea  eax, [eax+eax*2]
+        sar  eax, 2
+        mov  [ebp-32], eax
+        mov  ebx, edx
+        sub  ebx, eax
+        sar  ebx, 1
+        mov  [ebp-24], ebx
+        mov  dword ptr [ebp-20], 0
+    caret_have:
+        mov  ecx, [edi+0x12]
+        mov  eax, [edi+0x46]
+        movsx edx, word ptr [eax+0x35]
+        lea  eax, [ecx+edx*2]
+        movzx ebx, word ptr [eax+0x4c]
+        movzx esi, word ptr [eax+0x56]
+        mov  eax, ebx
+        imul eax, [ebp-28]
+        cdq
+        mov  ecx, %d
+        idiv ecx
+        test eax, eax
+        jnz  caret_cwok
+        mov  eax, 1
+    caret_cwok:
+        mov  [ebp-36], eax
+        mov  eax, esi
+        imul eax, [ebp-32]
+        cdq
+        mov  ecx, %d
+        idiv ecx
+        test eax, eax
+        jnz  caret_chok
+        mov  eax, 1
+    caret_chok:
+        mov  [ebp-40], eax
+        mov  eax, [ebp-36]
+        mov  ecx, [ebp-40]
+        cmp  eax, [0x%x]
+        jne  caret_recreate
+        cmp  ecx, [0x%x]
+        je   caret_pos
+    caret_recreate:
+        mov  [0x%x], eax
+        mov  [0x%x], ecx
+        call dword ptr [0x10096650]
+        push dword ptr [ebp-40]
+        push dword ptr [ebp-36]
+        push 0
+        push dword ptr [edi+0x66]
+        call dword ptr [0x1009664c]
+    caret_pos:
+        mov  eax, [ebp+8]
+        imul eax, [ebp-28]
+        cdq
+        mov  ecx, %d
+        idiv ecx
+        add  eax, [ebp-20]
+        mov  ebx, eax
+        mov  eax, [ebp+12]
+        imul eax, [ebp-32]
+        cdq
+        mov  ecx, %d
+        idiv ecx
+        add  eax, [ebp-24]
+        push eax
+        push ebx
+        call dword ptr [0x100966c8]
+        pop  esi
+        pop  ebx
+        mov  esp, ebp
+        pop  ebp
+        ret  8
+    """ % (G_HWND, STAGE_W, STAGE_H, G_CARETW, G_CARETH, G_CARETW, G_CARETH, STAGE_W, STAGE_H)
+    g = bytes(ks.asm(caret_hook, CARET_VA)[0])
+    RESET_VA = align(CARET_VA + len(g), 4)
+    pad6 = b'\x90' * (RESET_VA - (CARET_VA + len(g)))
+
+    # ---- stub H: transparent CreateCaret thunk — zero the tracked caret size so the next
+    #      SetCaretPos re-scales. Handles the engine recreating its own (native-size bitmap) caret
+    #      on WM_SETFOCUS while the window is currently resized.  tail-jumps the real CreateCaret.
+    caret_reset = """
+        mov  dword ptr [0x%x], 0
+        jmp  dword ptr [0x1009664c]
+    """ % G_CARETW
+    h = bytes(ks.asm(caret_reset, RESET_VA)[0])
+    KF_VA = align(RESET_VA + len(h), 4)
+    pad7 = b'\x90' * (KF_VA - (RESET_VA + len(h)))
+
+    # ---- stub J: WM_KILLFOCUS handler — clear the button rollover/hover hint before destroying
+    #      the caret. When a modal dialog (Bookmarks/Help/demo RIPs/etc.) steals focus, the parent
+    #      never gets the mouse-leave, so the per-button hint text below the buttons stays stuck.
+    #      Fix: force a "mouse-out" by pointing the hover hit-test (0x10004035) at off-field coords,
+    #      which un-highlights every field and erases its hint label. Then run the original caret
+    #      destroy (0x10004340) and return to the RIP_ProcessEvent tail (0x1000445d).
+    #      At the WM_KILLFOCUS case esi=RIP context, edi=[esi+0x1e]=field container (mouse XY at
+    #      +0x44/+0x48). Both are already live.
+    killfocus_hook = """
+        test edi, edi
+        jz   kf_caret
+        mov  dword ptr [edi+0x44], 2000
+        mov  dword ptr [edi+0x48], 2000
+        lea  eax, [edi+0x44]
+        push eax
+        push esi
+        call 0x10004035
+        add  esp, 8
+    kf_caret:
+        push esi
+        call 0x10004340
+        add  esp, 4
+        jmp  0x1000445d
+    """
+    j = bytes(ks.asm(killfocus_hook, KF_VA)[0])
+    LC_VA = align(KF_VA + len(j), 4)
+    pad8 = b'\x90' * (LC_VA - (KF_VA + len(j)))
+
+    # ---- stub K: LoadCursorA wrapper that sizes SYSTEM cursors to track the canvas scaling, so the
+    #      client cursor stays proportional to the 1280x960 render surface at any window size / DPI
+    #      (instead of the OS DPI-scaled giant). size = 32 * dw/1280 = dw/40, where dw is the present's
+    #      4:3 dest width (dw = min(clientW, clientH*4/3)); clamped [8,256]. Loaded via LoadImageA at
+    #      that size (resolved once through GetProcAddress) and cached by (idc,size) so it only reloads
+    #      when the scale changes. App cursors (hInst!=0) fall through to the real LoadCursorA.
+    #      IATs: GetModuleHandleA 0x1009659c, GetProcAddress 0x100965ac, GetClientRect 0x10096644,
+    #      LoadCursorA 0x10096680.  Globals: G_LOADIMAGE, G_CUR_IDC, G_CUR_SIZE, G_CUR_HANDLE.
+    G_LOADIMAGE = SECT_VA + 0x818
+    G_CUR_IDC = SECT_VA + 0x81c
+    G_CUR_SIZE = SECT_VA + 0x820
+    G_CUR_HANDLE = SECT_VA + 0x824
+    U32_STR = SECT_VA + 0x830       # "user32.dll\0"
+    LI_STR = SECT_VA + 0x840        # "LoadImageA\0"
+    my_loadcursor = """
+        push ebp
+        mov  ebp, esp
+        sub  esp, 16
+        push ebx
+        push esi
+        mov  eax, [ebp+8]
+        test eax, eax
+        jnz  ml_real
+        mov  eax, [0x%x]
+        test eax, eax
+        jnz  ml_haveimg
+        push %d
+        call dword ptr [0x1009659c]
+        test eax, eax
+        jz   ml_real
+        push %d
+        push eax
+        call dword ptr [0x100965ac]
+        test eax, eax
+        jz   ml_real
+        mov  [0x%x], eax
+    ml_haveimg:
+        lea  eax, [ebp-16]
+        push eax
+        push dword ptr [0x%x]
+        call dword ptr [0x10096644]
+        mov  ecx, [ebp-8]
+        mov  edx, [ebp-4]
+        mov  eax, edx
+        shl  eax, 2
+        cdq
+        mov  ebx, 3
+        idiv ebx
+        cmp  eax, ecx
+        jle  ml_dwok
+        mov  eax, ecx
+    ml_dwok:
+        cdq
+        mov  ebx, 40
+        idiv ebx
+        cmp  eax, 8
+        jge  ml_clmin
+        mov  eax, 8
+    ml_clmin:
+        cmp  eax, 256
+        jle  ml_clmax
+        mov  eax, 256
+    ml_clmax:
+        mov  esi, eax
+        mov  eax, [ebp+12]
+        cmp  eax, [0x%x]
+        jne  ml_reload
+        cmp  esi, [0x%x]
+        jne  ml_reload
+        mov  eax, [0x%x]
+        test eax, eax
+        jnz  ml_ret
+    ml_reload:
+        push 0
+        push esi
+        push esi
+        push 2
+        push dword ptr [ebp+12]
+        push 0
+        call dword ptr [0x%x]
+        test eax, eax
+        jz   ml_real
+        mov  [0x%x], eax
+        mov  ecx, [ebp+12]
+        mov  [0x%x], ecx
+        mov  [0x%x], esi
+    ml_ret:
+        pop  esi
+        pop  ebx
+        mov  esp, ebp
+        pop  ebp
+        ret  8
+    ml_real:
+        pop  esi
+        pop  ebx
+        mov  esp, ebp
+        pop  ebp
+        push dword ptr [esp+8]
+        push dword ptr [esp+8]
+        call dword ptr [0x10096680]
+        ret  8
+    """ % (G_LOADIMAGE, U32_STR, LI_STR, G_LOADIMAGE, G_HWND,
+           G_CUR_IDC, G_CUR_SIZE, G_CUR_HANDLE,
+           G_LOADIMAGE, G_CUR_HANDLE, G_CUR_IDC, G_CUR_SIZE)
+    k = bytes(ks.asm(my_loadcursor, LC_VA)[0])
+
+    body = a + pad + b + pad2 + c + pad3 + e + pad4 + f + pad5 + g + pad6 + h + pad7 + j + pad8 + k
+    assert (LC_VA - SECT_VA) + len(k) <= 0x800, "code overflows into globals"
+    blob = body + b'\x00' * (0x830 - len(body))
+    blob += b'user32.dll\x00';  blob += b'\x00' * (0x840 - len(blob))
+    blob += b'LoadImageA\x00';  blob += b'\x00' * (0x860 - len(blob))
+
+    # append the section
+    new_rawoff = align(len(d), FILE_ALIGN)
+    new_rawsz = align(len(blob), FILE_ALIGN)
+    hdr = b'.patch\x00\x00' + len(blob).to_bytes(4,'little') + SECT_RVA.to_bytes(4,'little') + \
+          new_rawsz.to_bytes(4,'little') + new_rawoff.to_bytes(4,'little') + \
+          (0).to_bytes(12,'little') + (0xE0000020).to_bytes(4,"little")
+    newhdr = sectab + 40*nsec
+    assert all(x == 0 for x in d[newhdr:newhdr+40]), "no room for section header"
+    d[newhdr:newhdr+40] = hdr
+    d[pe+6:pe+8] = (nsec+1).to_bytes(2,'little')
+    d[pe+24+56:pe+24+60] = align(SECT_RVA + len(blob), SECT_ALIGN).to_bytes(4,'little')  # SizeOfImage
+    d.extend(b'\x00' * (new_rawoff - len(d)))
+    d.extend(blob + b'\x00' * (new_rawsz - len(blob)))
+    print("  [ok] .patch section: gcr@0x%x present@0x%x rawoff 0x%x" % (SECT_VA, HOOK_B, new_rawoff))
+
+    # A: redirect GetClientRect call in display-resize (0x10033ad8) -> gcr hook
+    rel = (SECT_VA - (0x10033ad8 + 5)) & 0xffffffff
+    patch(T(0x10033ad8), bytes([0xFF,0x15,0x44,0x66,0x09,0x10]),
+          bytes([0xE8]) + rel.to_bytes(4,'little') + b'\x90', "display GetClientRect->hook")
+    # B: redirect present BitBlt (0x1000456f) -> StretchBlt hook
+    rel = (HOOK_B - (0x1000456f + 5)) & 0xffffffff
+    patch(T(0x1000456f), bytes([0xFF,0x15,0xE4,0x63,0x09,0x10]),
+          bytes([0xE8]) + rel.to_bytes(4,'little') + b'\x90', "present BitBlt->StretchBlt")
+    # C: redirect both InvalidateRect call sites -> full-window hook
+    for site in (0x1000544d, 0x10005481):
+        rel = (INVAL_VA - (site + 5)) & 0xffffffff
+        patch(T(site), bytes([0xFF,0x15,0x5C,0x66,0x09,0x10]),
+              bytes([0xE8]) + rel.to_bytes(4,'little') + b'\x90', "InvalidateRect->full @0x%x" % site)
+    # D: redirect the 5 incremental canvas->window BitBlts -> invalidate (present via WM_PAINT)
+    for site in (0x100094bf, 0x100095b4, 0x10013caf, 0x100334ca, 0x100336e0):
+        rel = (INVP_VA - (site + 5)) & 0xffffffff
+        patch(T(site), bytes([0xFF,0x15,0xE4,0x63,0x09,0x10]),
+              bytes([0xE8]) + rel.to_bytes(4,'little') + b'\x90', "incr-blit->invalidate @0x%x" % site)
+    # K: redirect the standard LoadCursorA sites -> canvas-scaled cursor wrapper (client cursor
+    #    tracks the render-surface scale instead of the OS DPI size).
+    for site in (0x10006523, 0x10034549, 0x10034558, 0x100345d3, 0x1003460f, 0x1003467a):
+        rel = (LC_VA - (site + 5)) & 0xffffffff
+        patch(T(site), bytes([0xFF,0x15,0x80,0x66,0x09,0x10]),
+              bytes([0xE8]) + rel.to_bytes(4,'little') + b'\x90', "LoadCursorA->scaled @0x%x" % site)
+
+    # F: terminal cursor / reverse-video cell (fn 0x1002c3f7) XORs straight to the window DC
+    #    (+0x62) in 1280-space, so it vanishes/mislands after resize. Reroute its InvertRect+
+    #    mirror block (0x1002c40a..0x1002c421, 23 bytes; edi=instance, esi=rect) through
+    #    xor_on_canvas so it inverts on the canvas and presents scaled.
+    old = bytes([0x56, 0xFF,0x77,0x62, 0xFF,0x15,0xDC,0x66,0x09,0x10,
+                 0x56, 0xFF,0x77,0x62, 0x57, 0xE8,0x4B,0x78,0xFE,0xFF, 0x83,0xC4,0x0C])
+    rel = (XOC_VA - (0x1002c40a + 2 + 5)) & 0xffffffff        # call is at +2 (after push esi;push edi)
+    new = bytes([0x56, 0x57, 0xE8]) + rel.to_bytes(4,'little') + b'\x90' * (len(old) - 7)
+    patch(T(0x1002c40a), old, new, "cursor XOR->canvas @0x1002c40a")
+
+    # J: redirect the WM_KILLFOCUS dispatch (je 0x10004529 @0x10004457) -> killfocus_hook, so a modal
+    #    stealing focus clears the stuck button hover hint (then it destroys the caret as before).
+    rel = (KF_VA - (0x10004457 + 6)) & 0xffffffff
+    patch(T(0x10004457), bytes([0x0F,0x84,0xCC,0x00,0x00,0x00]),
+          bytes([0x0F,0x84]) + rel.to_bytes(4,'little'), "WM_KILLFOCUS->hover-clear @0x10004457")
+
+    # G: redirect SetCaretPos (0x10018cd8) -> scaler stub, so the text caret follows the resized
+    #    window (position + size) instead of positioning in 1280x960 stage space.
+    rel = (CARET_VA - (0x10018cd8 + 5)) & 0xffffffff
+    patch(T(0x10018cd8), bytes([0xFF,0x15,0xC8,0x66,0x09,0x10]),
+          bytes([0xE8]) + rel.to_bytes(4,'little') + b'\x90', "SetCaretPos->scaler @0x10018cd8")
+
+    # H: redirect the 4 CreateCaret sites -> caret_reset thunk (zeros tracked size then real create),
+    #    so a WM_SETFOCUS-time recreate while resized gets re-scaled on the next SetCaretPos.
+    for site in (0x100043ca, 0x10007ac7, 0x10007fe4, 0x10008384):
+        rel = (RESET_VA - (site + 5)) & 0xffffffff
+        patch(T(site), bytes([0xFF,0x15,0x4C,0x66,0x09,0x10]),
+              bytes([0xE8]) + rel.to_bytes(4,'little') + b'\x90', "CreateCaret->reset @0x%x" % site)
+
+    open(dst, 'wb').write(d)
+    print("done ->", dst)
+
+
+def file_off(d, va):
+    pe = struct.unpack('<I', d[0x3c:0x40])[0]
+    IMAGEBASE = struct.unpack('<I', d[pe+24+28:pe+24+32])[0]
+    nsec = struct.unpack('<H', d[pe+6:pe+8])[0]
+    optsz = struct.unpack('<H', d[pe+20:pe+22])[0]
+    sectab = pe + 24 + optsz
+    rva = va - IMAGEBASE
+    for i in range(nsec):
+        o = sectab + 40*i
+        sva = struct.unpack('<I', d[o+12:o+16])[0]; vs = struct.unpack('<I', d[o+8:o+12])[0]
+        raw = struct.unpack('<I', d[o+20:o+24])[0]
+        if sva <= rva < sva+vs:
+            return raw + (rva - sva)
+    raise ValueError("no section for VA 0x%x" % va)
+
+
+if __name__ == '__main__':
+    build(sys.argv[1], sys.argv[2])

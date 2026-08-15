@@ -1,0 +1,457 @@
+#!/usr/bin/env python3
+"""
+RIPtel 3.1 RIPTEL.EXE patcher.
+
+Applies (see research/install-findings.md sections 11 and 13):
+  - registration block removal + 60-day time-bomb removal (isRegistered -> 1)
+  - registered user = "RIPtel User"
+  - high-resolution performance nag suppression
+  - windowed launch: content 1280x960 (fallback 800x600), centered in work area
+  - window-proc subclass: rescale-on-resize with a 250 ms debounced repaint, 4:3 aspect lock
+  - screen-center all top-level dialogs that were template-positioned
+
+Requires the `keystone-engine` assembler for the injected code section.
+Usage:  patch_riptel.py <in RIPTEL.EXE> <out RIPTEL.EXE>
+"""
+import sys, shutil, struct
+
+def build(src, dst):
+    shutil.copyfile(src, dst)
+    d = bytearray(open(dst, 'rb').read())
+    T = lambda v: v - 0x401000 + 0x400        # .text VMA -> file
+    D = lambda v: v - 0x43a000 + 0x37800      # .data VMA -> file
+
+    def patch(off, old, new, label):
+        assert bytes(d[off:off+len(old)]) == bytes(old), \
+            "%s: want %s @0x%x got %s" % (label, bytes(old).hex(), off, bytes(d[off:off+len(old)]).hex())
+        d[off:off+len(new)] = new
+        print("  [ok] %-34s @0x%06x %s->%s" % (label, off, bytes(old).hex(), bytes(new).hex()))
+
+    # ---- 1) registration + time bomb: isRegistered() @0x40448a always 1 ----
+    for vma, rel in ((0x404492, 0x33), (0x40449a, 0x2b), (0x4044a2, 0x23), (0x4044b4, 0x11)):
+        patch(T(vma), bytes([0x74, rel]), b'\x90\x90', "isReg je@0x%x" % vma)
+    patch(T(0x404689), bytes([0x83, 0x3d, 0x5e, 0xad, 0x43, 0x00]),
+          bytes([0xb8, 0x3c, 0x00, 0x00, 0x00, 0xc3]), "evalDays=60")
+
+    # ---- 2) registered name -> "RIPtel User" ----
+    d[D(0x447ca8):D(0x447ca8)+12] = b'RIPtel User\x00'
+    print("  [ok] embed 'RIPtel User' @0x%06x" % D(0x447ca8))
+    patch(T(0x40a1c3), bytes([0x74, 0x1c]), bytes([0xeb, 0x1c]), "About simple-format")
+    patch(T(0x40a1e1), bytes([0x68, 0x0a, 0xad, 0x43, 0x00]),
+          bytes([0x68, 0xa8, 0x7c, 0x44, 0x00]), "About name ptr")
+
+    # ---- 3) suppress high-res performance nag ----
+    patch(T(0x409e07), bytes([0x7c, 0x4b]), bytes([0xeb, 0x4b]), "video-nag jl->jmp")
+
+    # ---- 4) keep CS_HREDRAW|CS_VREDRAW (0x23) so a resize invalidates the whole client,
+    #         letting the DLL's StretchBlt present re-scale on every size change. (no-op patch) ----
+
+    # ---- 5) injected code section (.patch): create-stub + wndproc subclass ----
+    from keystone import Ks, KS_ARCH_X86, KS_MODE_32
+    ks = Ks(KS_ARCH_X86, KS_MODE_32)
+    BASE = 0x495000
+
+    # string constants live at a fixed offset near the end of the 0x1000 section
+    USER32_STR = BASE + 0xF00     # "user32.dll\0"
+    DPIAWARE_STR = BASE + 0xF20   # "SetProcessDPIAware\0"
+
+    create_stub = """
+        push %d
+        call dword ptr [0x45b670]
+        test eax, eax
+        jz   dpi_done
+        push %d
+        push eax
+        call dword ptr [0x45b72c]
+        test eax, eax
+        jz   dpi_done
+        call eax
+    dpi_done:
+        push ebp
+        push edi
+        push esi
+        push ebx
+        mov  edi, esp
+        push 32
+        call dword ptr [0x45b904]""" % (USER32_STR, DPIAWARE_STR) + """
+        lea  ebx, [eax+eax]
+        push 33
+        call dword ptr [0x45b904]
+        lea  esi, [eax+eax]
+        push 4
+        call dword ptr [0x45b904]
+        add  esi, eax
+        push 15
+        call dword ptr [0x45b904]
+        add  esi, eax
+        push 17
+        call dword ptr [0x45b904]
+        mov  ebp, eax
+        push 16
+        call dword ptr [0x45b904]
+        mov  ecx, eax
+        mov  eax, ebx
+        add  eax, 1280
+        cmp  eax, ecx
+        jg   fb
+        mov  edx, esi
+        add  edx, 960
+        cmp  edx, ebp
+        jle  big
+    fb:
+        mov  eax, ebx
+        add  eax, 800
+        mov  [edi+44], eax
+        mov  eax, esi
+        add  eax, 600
+        mov  [edi+48], eax
+        jmp  center
+    big:
+        mov  eax, ebx
+        add  eax, 1280
+        mov  [edi+44], eax
+        mov  edx, esi
+        add  edx, 960
+        mov  [edi+48], edx
+    center:
+        mov  dword ptr [edi+32], 0x00CF0000
+        push 0
+        call dword ptr [0x45b904]
+        sub  eax, [edi+44]
+        sar  eax, 1
+        mov  [edi+36], eax
+        mov  eax, ebp
+        sub  eax, [edi+48]
+        sar  eax, 1
+        mov  [edi+40], eax
+        pop  ebx
+        pop  esi
+        pop  edi
+        pop  ebp
+        jmp  dword ptr [0x45b9ac]
+    """
+    b1 = bytes(ks.asm(create_stub, BASE)[0])
+    HOOK = (BASE + len(b1) + 3) & ~3
+    pad1 = b'\x90' * (HOOK - (BASE + len(b1)))
+
+    # Window-proc subclass:
+    #   WM_ENTERSIZEMOVE -> set the DLL's G_RESIZING flag (0x100a1814) so the engine SKIPS its
+    #                       expensive scaled present during the interactive drag (outline only)
+    #   WM_SIZE          -> while dragging: do nothing (frozen); else snap CLIENT to exact 4:3
+    #   WM_EXITSIZEMOVE  -> clear the flag, snap to 4:3, and force ONE clean repaint (snap on release)
+    #   mouse            -> remap client coords to the 1280x960 stage (letterbox aware)
+    #   else             -> original wndproc 0x407345
+    # The G_RESIZING address is a hard contract with patch_ripscrip.py (DLL @ base 0x10000000).
+    wndproc_hook = """
+        mov  eax, [esp+8]
+        cmp  eax, 0x231
+        je   wmenter
+        cmp  eax, 0x232
+        je   wmexit
+        cmp  eax, 0x104
+        je   syskey
+        cmp  eax, 5
+        je   wmsize
+        cmp  eax, 0x200
+        jl   toorig
+        cmp  eax, 0x209
+        jle  mouseremap
+    toorig:
+        jmp  0x407345
+
+    wmenter:
+        mov  dword ptr [0x100a1814], 1
+        jmp  0x407345
+
+    syskey:
+        cmp  dword ptr [esp+12], 0x0D
+        jne  toorig
+        test dword ptr [esp+16], 0x40000000
+        jnz  ae_eat
+        mov  eax, [esp+4]
+        push -16
+        push eax
+        call dword ptr [0x45b9a0]
+        test eax, 0x01000000
+        jnz  ae_restore
+        mov  eax, [esp+4]
+        push 3
+        push eax
+        call dword ptr [0x45b91c]
+        jmp  ae_eat
+    ae_restore:
+        mov  eax, [esp+4]
+        push 9
+        push eax
+        call dword ptr [0x45b91c]
+    ae_eat:
+        xor  eax, eax
+        ret  16
+
+    wmexit:
+        mov  dword ptr [0x100a1814], 0
+        mov  eax, [esp+4]
+        push eax
+        call snap43
+        mov  eax, [esp+4]
+        push 1
+        push 0
+        push eax
+        call dword ptr [0x45b9ec]
+        jmp  0x407345
+
+    wmsize:
+        cmp  dword ptr [0x100a1814], 0
+        jne  toorig
+        mov  eax, [esp+4]
+        push eax
+        call snap43
+        xor  eax, eax
+        ret  16
+
+    snap43:
+        push ebp
+        mov  ebp, esp
+        sub  esp, 48
+        push ebx
+        push esi
+        push edi
+        mov  esi, [ebp+8]
+        lea  eax, [ebp-16]
+        push eax
+        push esi
+        call dword ptr [0x45b908]
+        mov  ebx, [ebp-8]
+        mov  edi, [ebp-4]
+        test ebx, ebx
+        jle  sizedone
+        test edi, edi
+        jle  sizedone
+        mov  eax, ebx
+        lea  eax, [eax+eax*2]
+        mov  ecx, edi
+        shl  ecx, 2
+        sub  eax, ecx
+        cdq
+        xor  eax, edx
+        sub  eax, edx
+        cmp  eax, 8
+        jl   sizedone
+        lea  eax, [ebp-32]
+        push eax
+        push esi
+        call dword ptr [0x45b8f8]
+        mov  eax, [ebp-20]
+        sub  eax, [ebp-28]
+        sub  eax, edi
+        mov  ecx, ebx
+        lea  ecx, [ecx+ecx*2]
+        sar  ecx, 2
+        add  eax, ecx
+        mov  ecx, [ebp-24]
+        sub  ecx, [ebp-32]
+        push 1
+        push eax
+        push ecx
+        push dword ptr [ebp-28]
+        push dword ptr [ebp-32]
+        push esi
+        call dword ptr [0x45b94c]
+    sizedone:
+        pop  edi
+        pop  esi
+        pop  ebx
+        mov  esp, ebp
+        pop  ebp
+        ret  4
+
+    mouseremap:
+        push ebp
+        mov  ebp, esp
+        sub  esp, 48
+        push ebx
+        push esi
+        push edi
+        mov  esi, [ebp+8]
+        lea  eax, [ebp-16]
+        push eax
+        push esi
+        call dword ptr [0x45b908]
+        mov  ecx, [ebp-8]
+        mov  edx, [ebp-4]
+        mov  eax, ecx
+        lea  eax, [eax+eax*2]
+        mov  ebx, edx
+        shl  ebx, 2
+        cmp  eax, ebx
+        jl   mbox
+        mov  [ebp-32], edx
+        mov  eax, edx
+        shl  eax, 2
+        cdq
+        mov  ebx, 3
+        idiv ebx
+        mov  [ebp-28], eax
+        mov  ebx, ecx
+        sub  ebx, eax
+        sar  ebx, 1
+        mov  [ebp-20], ebx
+        mov  dword ptr [ebp-24], 0
+        jmp  mhave
+    mbox:
+        mov  [ebp-28], ecx
+        mov  eax, ecx
+        lea  eax, [eax+eax*2]
+        sar  eax, 2
+        mov  [ebp-32], eax
+        mov  ebx, edx
+        sub  ebx, eax
+        sar  ebx, 1
+        mov  [ebp-24], ebx
+        mov  dword ptr [ebp-20], 0
+    mhave:
+        mov  eax, [ebp+20]
+        movsx ecx, ax
+        sub  ecx, [ebp-20]
+        imul ecx, ecx, 1280
+        mov  eax, [ebp-28]
+        test eax, eax
+        jle  mnox
+        mov  edi, ecx
+        mov  eax, edi
+        cdq
+        idiv dword ptr [ebp-28]
+        mov  edi, eax
+        jmp  mclampx
+    mnox:
+        xor  edi, edi
+    mclampx:
+        test edi, edi
+        jge  mcx1
+        xor  edi, edi
+    mcx1:
+        cmp  edi, 1279
+        jle  mcx2
+        mov  edi, 1279
+    mcx2:
+        mov  eax, [ebp+20]
+        sar  eax, 16
+        sub  eax, [ebp-24]
+        imul eax, eax, 960
+        mov  ecx, [ebp-32]
+        test ecx, ecx
+        jle  mnoy
+        cdq
+        idiv dword ptr [ebp-32]
+        jmp  mclampy
+    mnoy:
+        xor  eax, eax
+    mclampy:
+        test eax, eax
+        jge  mcy1
+        xor  eax, eax
+    mcy1:
+        cmp  eax, 959
+        jle  mcy2
+        mov  eax, 959
+    mcy2:
+        shl  eax, 16
+        and  edi, 0xffff
+        or   eax, edi
+        mov  [ebp+20], eax
+        pop  edi
+        pop  esi
+        pop  ebx
+        mov  esp, ebp
+        pop  ebp
+        jmp  0x407345
+    """
+    b2 = bytes(ks.asm(wndproc_hook, HOOK)[0])
+    code = b1 + pad1 + b2
+    assert len(code) <= 0xF00, "code overruns the string constants at +0xF00"
+    # string constants at fixed offsets referenced by create_stub's DPI-aware injection
+    blob = code + b'\x00' * (0xF00 - len(code))
+    blob += b'user32.dll\x00';           blob += b'\x00' * (0xF20 - len(blob))
+    blob += b'SetProcessDPIAware\x00';    blob += b'\x00' * (0xF40 - len(blob))
+    assert len(blob) <= 0x1000, "blob too big for section"
+
+    # append a new .patch section (spare header slot exists before first raw data)
+    def align(v, a): return (v + a - 1) & ~(a - 1)
+    pe = struct.unpack('<I', d[0x3c:0x40])[0]
+    nsec = struct.unpack('<H', d[pe+6:pe+8])[0]
+    optsz = struct.unpack('<H', d[pe+20:pe+22])[0]
+    sectab = pe + 24 + optsz
+    SECT_ALIGN = struct.unpack('<I', d[pe+24+32:pe+24+36])[0]
+    FILE_ALIGN = struct.unpack('<I', d[pe+24+36:pe+24+40])[0]
+    IMAGEBASE = struct.unpack('<I', d[pe+24+28:pe+24+32])[0]
+    lva = lv = 0
+    for i in range(nsec):
+        o = sectab + 40*i
+        va = struct.unpack('<I', d[o+12:o+16])[0]; vs = struct.unpack('<I', d[o+8:o+12])[0]
+        if va > lva:
+            lva, lv = va, vs
+    new_vaddr = align(lva + lv, SECT_ALIGN)
+    assert BASE == IMAGEBASE + new_vaddr, "BASE 0x%x != IMAGEBASE+RVA 0x%x" % (BASE, IMAGEBASE + new_vaddr)
+    new_rawoff = align(len(d), FILE_ALIGN)
+    new_rawsz = align(len(blob), FILE_ALIGN)
+    hdr = b'.patch\x00\x00' + len(blob).to_bytes(4, 'little') + new_vaddr.to_bytes(4, 'little') + \
+          new_rawsz.to_bytes(4, 'little') + new_rawoff.to_bytes(4, 'little') + \
+          (0).to_bytes(12, 'little') + (0x60000020).to_bytes(4, 'little')
+    newhdr_off = sectab + 40*nsec
+    assert all(b == 0 for b in d[newhdr_off:newhdr_off+40]), "no room for section header"
+    d[newhdr_off:newhdr_off+40] = hdr
+    d[pe+6:pe+8] = (nsec+1).to_bytes(2, 'little')
+    d[pe+24+56:pe+24+60] = align(new_vaddr + len(blob), SECT_ALIGN).to_bytes(4, 'little')  # SizeOfImage
+    d.extend(b'\x00' * (new_rawoff - len(d)))
+    d.extend(blob + b'\x00' * (new_rawsz - len(blob)))
+    print("  [ok] .patch section: stub@0x%x hook@0x%x (rawoff 0x%x)" % (BASE, HOOK, new_rawoff))
+
+    # redirect main-window CreateWindowExA (0x409900) -> create-stub (BASE is already a runtime VA)
+    rel = (BASE - (0x409900 + 5)) & 0xffffffff
+    patch(T(0x409900), bytes([0xFF, 0x15, 0xAC, 0xB9, 0x45, 0x00]),
+          bytes([0xE8]) + rel.to_bytes(4, 'little') + b'\x90', "main CreateWindowEx->stub")
+    # subclass main window: WNDCLASS.lpfnWndProc 0x407345 -> hook (HOOK is already a runtime VA)
+    patch(T(0x40989f), (0x407345).to_bytes(4, 'little'), HOOK.to_bytes(4, 'little'),
+          "lpfnWndProc->hook")
+
+    # ---- 6) screen-center top-level dialogs that lack DS_CENTER ----
+    rsrc_va = rsrc_raw = None
+    allsec = []
+    for i in range(nsec + 1):
+        o = sectab + 40*i
+        nm = d[o:o+8].rstrip(b'\0'); vs = struct.unpack('<I', d[o+8:o+12])[0]
+        va = struct.unpack('<I', d[o+12:o+16])[0]; raw = struct.unpack('<I', d[o+20:o+24])[0]
+        allsec.append((va, vs, raw))
+        if nm == b'.rsrc':
+            rsrc_va, rsrc_raw = va, raw
+    def rva2off(rva):
+        for va, vs, raw in allsec:
+            if va <= rva < va+vs:
+                return raw + (rva - va)
+    def dirnode(off):
+        n = rsrc_raw + off
+        nn = struct.unpack('<H', d[n+12:n+14])[0]; ni = struct.unpack('<H', d[n+14:n+16])[0]
+        return [(struct.unpack('<I', d[n+16+8*e:n+20+8*e])[0],
+                 struct.unpack('<I', d[n+20+8*e:n+24+8*e])[0]) for e in range(nn+ni)]
+    centered = 0
+    for name, ptr in dirnode(0):
+        if name == 5 and (ptr & 0x80000000):
+            for n2, p2 in dirnode(ptr & 0x7fffffff):
+                if p2 & 0x80000000:
+                    for n3, p3 in dirnode(p2 & 0x7fffffff):
+                        de = rsrc_raw + (p3 & 0x7fffffff)
+                        drva = struct.unpack('<I', d[de:de+4])[0]
+                        o = rva2off(drva)
+                        ex = struct.unpack('<H', d[o+2:o+4])[0] == 0xffff
+                        soff = (o+12) if ex else o
+                        style = struct.unpack('<I', d[soff:soff+4])[0]
+                        if not (style & 0x800):        # DS_CENTER
+                            struct.pack_into('<I', d, soff, style | 0x800)
+                            centered += 1
+    print("  [ok] DS_CENTER added to %d dialog templates" % centered)
+
+    open(dst, 'wb').write(d)
+    print("done ->", dst)
+
+if __name__ == '__main__':
+    build(sys.argv[1], sys.argv[2])
