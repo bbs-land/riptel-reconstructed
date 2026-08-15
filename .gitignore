@@ -1,0 +1,7 @@
+.claude/
+.git/
+temp/
+*.tmp
+*.temp
+WORKING.md
+DONE.md
