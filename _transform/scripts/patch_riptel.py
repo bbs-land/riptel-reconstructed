@@ -72,6 +72,18 @@ def build(src, dst):
     print("  [ok] license modal -> license.new.bin (%d B; %d B slack zeroed, ptr unchanged)"
           % (len(lic), slot - len(lic)))
 
+    # ---- 3c) fix the truncated telnet SEND-LOCATION subnegotiation ----
+    #   Stock bug. On DO SEND-LOCATION (option 23, RFC 779) RIPtel sprintf()s the full reply
+    #   "%c%c%c%s%c%c" = IAC SB 23 "Using RIPtel Telnet Client!" IAC SE (32 B) into a 40 B
+    #   stack buffer @0x41fac8, then queues it with a HARDCODED length of 5 (@0x41faeb) --
+    #   so only "IAC SB 23 U s" reaches the wire and the subnegotiation is never terminated.
+    #   Every byte the client sends afterwards is swallowed by the host as SB payload until
+    #   some later IAC SE turns up: on Synchronet that ate WONT NEWENV, our NAWS reply and
+    #   the whole TTYPE response. The location string is a fixed banner strcpy'd from
+    #   0x44b1c0 at init (the only other reference to the 0x452420 buffer), so the correct
+    #   length is a constant 3 + 27 + 2 = 32.
+    patch(T(0x41faeb), bytes([0x6A, 0x05]), bytes([0x6A, 0x20]), "SEND-LOCATION len 5->32")
+
     # ---- 4) keep CS_HREDRAW|CS_VREDRAW (0x23) so a resize invalidates the whole client,
     #         letting the DLL's StretchBlt present re-scale on every size change. (no-op patch) ----
 
@@ -396,7 +408,64 @@ def build(src, dst):
         jmp  0x407345
     """
     b2 = bytes(ks.asm(wndproc_hook, HOOK)[0])
-    code = b1 + pad1 + b2
+    NAWS = (HOOK + len(b2) + 3) & ~3
+    pad2 = b'\x90' * (NAWS - (HOOK + len(b2)))
+
+    # Telnet NAWS (RFC 1073) — announce the real terminal size to the host.
+    #   Stock RIPtel answers "IAC WONT NAWS" to every DO NAWS (option 31 lands on the generic
+    #   refuse case in the DO-handler's jump table @0x41ee00/idx @0x41ee30), so hosts fall back
+    #   to their own default — Synchronet reports "TERM: 80x24" and only paints 24 rows, which
+    #   wastes the 25th row the engine now has (see patch_ripscrip.py, "text rows 24->25").
+    #   This stub front-ends the DO handler (0x41eb19): for option 31 it answers WILL and
+    #   immediately sends the subnegotiation with the real geometry; every other option falls
+    #   through to the original handler untouched.
+    #     wire bytes: FF FB 1F  FF FA 1F 00 50 00 19 FF F0   (WILL NAWS; SB NAWS 80 x 25 SE)
+    #   Called cdecl as (ctx, option): [ebp+8]=ctx, [ebp+12]=option (signed byte, as the
+    #   original reads it with movsbw). send() = 0x436dec (WSOCK32 ord 19 thunk, __stdcall);
+    #   socket handle global = [0x44b0f4]. The two option-state arrays and the 0x464 status
+    #   post mirror what the handler's own "reply WILL" case (0x41ebf0/0x41ec3d) does:
+    #   0x451fc0[opt]=1, 0x452380[opt]=0, PostMessage(ctx, 0x464, socket, 2).
+    TERM_COLS, TERM_ROWS = 80, 25          # keep in sync with patch_ripscrip.py's rows table
+    naws_bytes = bytes([0xFF, 0xFB, 0x1F,
+                        0xFF, 0xFA, 0x1F,
+                        (TERM_COLS >> 8) & 0xFF, TERM_COLS & 0xFF,
+                        (TERM_ROWS >> 8) & 0xFF, TERM_ROWS & 0xFF,
+                        0xFF, 0xF0])
+    assert 0xFF not in naws_bytes[6:10], "a size byte of 255 would need IAC doubling"
+    w0, w1, w2 = (int.from_bytes(naws_bytes[i:i+4], 'little') for i in (0, 4, 8))
+    naws_hook = """
+        push ebp
+        mov  ebp, esp
+        movsx eax, byte ptr [ebp+12]
+        cmp  eax, 31
+        je   naws_do
+        pop  ebp
+        jmp  0x41eb19
+    naws_do:
+        sub  esp, 16
+        mov  dword ptr [ebp-16], 0x%08x
+        mov  dword ptr [ebp-12], 0x%08x
+        mov  dword ptr [ebp-8],  0x%08x
+        push 0
+        push %d
+        lea  eax, [ebp-16]
+        push eax
+        push dword ptr [0x44b0f4]
+        call 0x436dec
+        mov  word ptr [0x44b0d8], 31
+        mov  dword ptr [0x%x], 1
+        mov  dword ptr [0x%x], 0
+        push 2
+        push dword ptr [0x44b0f4]
+        push 0x464
+        push dword ptr [ebp+8]
+        call dword ptr [0x45b8c8]
+        mov  esp, ebp
+        pop  ebp
+        ret
+    """ % (w0, w1, w2, len(naws_bytes), 0x451fc0 + 4*31, 0x452380 + 4*31)
+    b3 = bytes(ks.asm(naws_hook, NAWS)[0])
+    code = b1 + pad1 + b2 + pad2 + b3
     assert len(code) <= 0xF00, "code overruns the string constants at +0xF00"
     # string constants at fixed offsets referenced by create_stub's DPI-aware injection
     blob = code + b'\x00' * (0xF00 - len(code))
@@ -442,6 +511,10 @@ def build(src, dst):
     # subclass main window: WNDCLASS.lpfnWndProc 0x407345 -> hook (HOOK is already a runtime VA)
     patch(T(0x40989f), (0x407345).to_bytes(4, 'little'), HOOK.to_bytes(4, 'little'),
           "lpfnWndProc->hook")
+    # front-end the telnet DO-option handler so DO NAWS is answered with the real 80x25
+    rel = (NAWS - (0x41e4ba + 5)) & 0xffffffff
+    patch(T(0x41e4ba), bytes([0xE8]) + ((0x41eb19 - (0x41e4ba + 5)) & 0xffffffff).to_bytes(4, 'little'),
+          bytes([0xE8]) + rel.to_bytes(4, 'little'), "telnet DO-handler->NAWS stub")
 
     # ---- 6) screen-center top-level dialogs that lack DS_CENTER ----
     rsrc_va = rsrc_raw = None

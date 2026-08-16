@@ -93,8 +93,78 @@ Injected `.patch` section @ VMA **0x495000** (RVA 0x95000, chars 0x60000020):
   - mouse 0x200–0x209 → remap window→1280×960 stage (letterbox-aware).
   - else → jmp orig wndproc 0x407345.
   - `snap43` subroutine: GetClientRect(0x45b908)/GetWindowRect(0x45b8f8)/MoveWindow(0x45b94c) to make the CLIENT exactly 4:3.
-- Redirects: CreateWindowExA call @0x409900 → create_stub; lpfnWndProc operand @0x40989f: 0x407345 → hook.
+- `naws_hook` — front-ends the telnet **DO**-option handler: option 31 replies `IAC WILL NAWS` +
+  `IAC SB NAWS 0 80 0 25 IAC SE` (12 B built inline, `send` 0x436dec on socket `[0x44b0f4]`), sets
+  0x451fc0[31]=1 / 0x452380[31]=0 and posts 0x464 like the handler's own WILL case; any other option
+  tail-jumps the original 0x41eb19. Cols/rows must track `patch_ripscrip.py`'s rows[] table.
+- Redirects: CreateWindowExA call @0x409900 → create_stub; lpfnWndProc operand @0x40989f: 0x407345 → hook;
+  DO-handler call @0x41e4ba → naws_hook.
+- One-byte fix: SEND-LOCATION subneg queue length @0x41faeb `6a 05`→`6a 20` (see Telnet negotiation).
 - Key IATs: GetSystemMetrics 0x45b904, CreateWindowExA 0x45b9ac, GetClientRect 0x45b908, GetWindowRect 0x45b8f8, MoveWindow 0x45b94c, GetWindowLongA 0x45b9a0, ShowWindow 0x45b91c, InvalidateRect 0x45b9ec, GetModuleHandleA 0x45b670, GetProcAddress 0x45b72c. Orig wndproc 0x407345; screen-dim globals 0x43e67c/0x43e680; class-style imm @0x409898 (kept 0x23 = CS_HREDRAW|VREDRAW).
+
+Telnet negotiation (RIPTEL.EXE):
+- Parse loop 0x41e3xx reads IAC triplets 3 bytes at a time (recv thunk 0x436e99) and dispatches:
+  SB→0x41fd25, WILL→0x41e722, WONT→0x41dcfe, DO→**0x41eb19**, DONT→0x41dab0 (all cdecl `(ctx, opt)`,
+  option read as a **signed byte** at `[ebp+0xc]`).
+- WILL/DO handlers are jump tables over options 0..0x27: DO idx@0x41ee30 → targets@0x41ee00 (12
+  cases); WILL idx@0x41ea46 → targets@0x41ea12 (13 cases). Reusable reply cases inside the DO
+  handler: 0x41ebf0 = "reply WILL", 0x41ecf3 = "reply WONT". Both then set 0x451fc0[opt] / 0x452380[opt]
+  and `PostMessage(ctx, 0x464, socket, 2)`.
+- Subnegotiation *sender* = 0x41f8e5 `(ctx, opt, n)`, its own jump table idx@0x41fd08 →
+  targets@0x41fcc8 over `opt-10`. Output is sprintf'd into a 40 B stack buffer then queued with
+  0x41bada `(outbuf@0x44b0e0, ptr, len, 0)`. **Option 23 (SEND-LOCATION) queues a hardcoded len 5
+  for a 32 B message — the stock truncation bug; patched to 0x20 @0x41faeb.**
+- Socket handle global `[0x44b0f4]`; send thunk 0x436dec (WSOCK32 ord 19); "last option" scratch
+  word `0x44b0d8`. Option-state arrays: 0x451fc0 (we sent WILL), 0x452380, 0x452528.
+- NAWS is **not** implemented in stock RIPtel (option 31 → refuse case); `naws_hook` adds it.
+
+## Terminal text geometry (Ripscrip.dll)
+
+Text coordinates live in a fixed **640×350** virtual space (consts `0x27f`/`0x15d` in
+RIP_TEXT_WINDOW 0x10008034) that is mapped onto the display rect — so at the 1280×960 stage a
+14 px cell presents as 38.4 px.
+
+| Table | VA | Values (per text mode) |
+|---|---|---|
+| cell size (byte pairs w,h) | 0x100760b8 | 8×8, 7×8, **8×14**, 7×14, 16×14 |
+| cols[] (WORD) | 0x100760c8 | 80, 91, **80**, 91, 40 (unpatched — already matches the spec) |
+| rows[] (WORD) | 0x100760d8 | 42→43, 42→43, **24→25**, 24→25, **39 left stock** |
+
+The RIPscrip 3.0 spec's `<size>` table and RIPtel's own MESSAGES.HLP both say
+80×43 / 91×43 / 80×25 / 91×25 / 40×25, i.e. every stock `rows[]` entry is one short — the
+classic "reserve the bottom line for the RIPscrip 1.x status bar" that this build never draws.
+**Mode 4 is left at its stock 39**, and measurement shows the choice is inert: the engine
+**clamps mode 4 to a maximum of 25 rows** (14 px cell in the 350-line text space, 350/14 = 25 —
+i.e. the spec's 40×25). Over the wire, `!|w…14` asking for 39 rows yields 25, asking for 25
+yields 25, asking for 10 yields 10. So `rows[4]` = 39 and = 25 behave identically;
+`patch_ripscrip.py` asserts it stays 39.
+
+⚠ **When testing text modes, measure character WIDTH, not row pitch.** Modes 2 (8×14) and
+4 (16×14) share a cell height, so both give a 38 px row pitch at the 1280×960 stage; only the
+glyph pitch distinguishes them (~16 px vs ~32 px).
+
+### Wire framing for RIP test scenes
+
+Getting this wrong silently no-ops commands and produces false negatives:
+- open a RIP line only after a newline **or an ANSI CSI reset**;
+- close each scene with `|#|#|#` (RIP_NO_MORE ×3, per spec, for noise immunity) then **CRLF**
+  before any plain ANSI/text;
+- send each scene as its own write, with a pause;
+- after `!|*` re-send the prologue `!|J10|n2000|M08|fZKQO` before any command taking coordinate
+  arguments — the reset restores default base math / coordinate size, so MegaNum args are
+  otherwise misparsed. (`ICONS/TELPORT.FN` does exactly this after BLUEFADE, with a comment.)
+
+0x10008577 builds the default text window as `SetRect(0,0,cols[m]-1,rows[m]-1)` and calls
+RIP_TEXT_WINDOW 0x10008034, which stores **cols at record+0x24 and rows at record+0x25** of the
+per-window 0xF1-byte record (`[[inst+0x12]] + 0xF1*[inst+0x12].a`); +0x2a/+0x2c/+0x2d are cursor
+column and the scroll-region top/bottom. Row-count getter = 0x10009c8d `(inst, window=-1)`.
+
+RIPtel runs **mode 2** (8×14, 80 cols). 24×14 = 336 of the 350 lines: the stock tables reserve the
+bottom text line for the RIPscrip 1.x in-canvas status bar, which this version never draws — hence
+the wasted row. 25×14 = 350 fills it exactly. Patched in `patch_ripscrip.py` ("text rows 24->25"),
+together with the ANSI **DECSTBM** (`ESC[r`) no-parameter default bottom margin — three hardcoded
+`movw $0x18,-2(%ebp)` at 0x100370ab/0x100370bc/0x100370d3 in the CSI handler 0x10037067, capped to
+the live row count immediately after, so 25 just means "whole window" again.
 
 ## Embedded license / EULA text (RIPTEL.EXE) — for replacing the License modal
 
@@ -170,24 +240,115 @@ Section globals (offset from section base 0x100a1000):
 
 Stubs & redirects:
 - `gcr_hook` — after GetClientRect at the display-resize site, force display RECT to 0,0,1280,960; capture g_hwnd=[esp+4] early. Redirect GetClientRect@0x10033ad8.
-- `present_hook` — compute 4:3 dest in client; **always PatBlt(BLACKNESS) the whole client first** (fixes 1px letterbox white bar); SetStretchBltMode HALFTONE; StretchBlt canvas→dest; if dest>1280 use nearest-3× intermediate 3840×2880 (interDC/interBmp). **Skips entirely (`ret 36`) while G_RESIZING set** (deferred resize). Redirect present BitBlt@0x1000456f.
+- `gcr_hook` is ALSO used for the **scalable-font sizer** — redirect @0x100410fb (see below).
+- `present_hook` — compute 4:3 dest in client; **always PatBlt(BLACKNESS) the whole client first** (fixes 1px letterbox white bar); **canvas edge fix-up** (2×1px BitBlt: col1→col0, row1→row0 — a RIP scene's background fill never paints device row/col 0, leaving the raw white DDB showing as a 1px white line at the top/left of the stage); SetStretchBltMode HALFTONE; StretchBlt canvas→dest; if dest>1280 use nearest-3× intermediate 3840×2880 (interDC/interBmp). **Skips entirely (`ret 36`) while G_RESIZING set** (deferred resize). Redirect present BitBlt@0x1000456f.
 - `inval_hook` — InvalidateRect→NULL rect. Redirect @0x1000544d & 0x10005481.
 - `invp_hook` — incremental blit → InvalidateRect(g_hwnd,NULL). Redirect the 5 incremental canvas→window BitBlts @0x100094bf,0x100095b4,0x10013caf,0x100334ca,0x100336e0.
-  ⚠ **Re-audit these 5**: confirm each dest is the window DC [inst+0x6a] and NOT an offscreen port↔canvas copy (the status-line restore uses port copies — a mis-redirect there is the prime suspect for the full-screen hint accumulation; see TODO).
+  ✅ **Audited** (2026-08-15) — none is a port↔canvas copy, so the status-line save/restore never
+  went through them: 0x100094bf & 0x100095b4 are **window DC → window DC** scrolls (hdcSrc and
+  hdcDest are both `[inst+0x6a]`; the canvas is scrolled by the separate BitBlt just above each,
+  which is why terminal scrolling still works), 0x10013caf is the canvas→window mirror in helper
+  0x10013c69, and 0x100334ca & 0x100336e0 are **window DC → newly created offscreen** content-
+  preserve copies in the canvas-realloc path (moot here, since the stage never changes size).
 - `xor_on_canvas` — inverts on the canvas DC ([[inst+0x22]]+0x6c) then calls the engine's mirror helper 0x10013c69 (→invalidate→scaled present). Redirect reverse-video/cursor cell block @0x1002c40a (fn 0x1002c3f7; edi=inst,esi=rect).
 - `caret_hook` — at the sole SetCaretPos site, scale caret position stage→window (4:3 dest) AND rescale caret SIZE (destroy+recreate a solid caret when the scaled cell size changes; native cell = font-table entry `base=[inst+0x12]+2*movsx[[inst+0x46]+0x35]`, charW `[base+0x4c]`, charH `[base+0x56]`). Redirect SetCaretPos@0x10018cd8 (`ff15c8660910`).
 - `caret_reset` — transparent CreateCaret thunk: zero G_CARETW then jmp real CreateCaret, so a WM_SETFOCUS recreate while resized re-scales next SetCaretPos. Redirect the 4 CreateCaret sites 0x100043ca/0x10007ac7/0x10007fe4/0x10008384 (`ff154c660910`).
 - `killfocus_hook` — on WM_KILLFOCUS clear the stuck rollover hint: point hover hit-test 0x10004035 at off-field coords (clears every field's highlight+hint) then destroy the caret. Redirect the WM_KILLFOCUS dispatch je @0x10004457 (RIP_ProcessEvent case).
 - `my_loadcursor` — LoadCursorA wrapper: for SYSTEM cursors (hInst==0) size to track the canvas scale (size = 32·dw/1280 = dw/40 from the 4:3 dest, clamp [8,256]) via LoadImageA (resolved through GetProcAddress@0x100965ac / GetModuleHandleA@0x1009659c / LoadLibraryA@0x100965f8), cached by (idc,size); app cursors pass through. Redirect the 6 standard LoadCursorA sites 0x10006523,0x10034549,0x10034558,0x100345d3,0x1003460f,0x1003467a (`ff1580660910`). Client-arrow set fn: 0x10034635 (via WM_SETCURSOR case 0x100045bd).
 
+## "Engine sees the real window instead of the stage" — the GetClientRect audit
+
+The whole design pins the engine to a 1280×960 stage and lets `present_hook` scale it. Anything in
+the engine that reads the **real** client rect therefore computes geometry in a different space than
+everything around it, and only misbehaves once the window stops being 1280 wide. This produced the
+full-screen status-line bug and is the first thing to suspect for similar "only wrong when
+maximized" defects. Ten `GetClientRect` (IAT 0x10096644) sites:
+
+| Site | Role | Verdict |
+|---|---|---|
+| 0x10033ad8 | display resize → engine display RECT | **hooked** (`gcr_hook`) |
+| 0x100410fb | fn 0x10040ed0, scalable/RFF font point size = `clientW*72/refW` | **hooked** — was the full-screen status-line bug |
+| 0x10027aef | fn 0x10027a90, sizes an offscreen DC/bitmap from the client and scales by it | **suspect** — likely RIP_GET_IMAGE / port capture; over-allocates and mis-scales when maximized |
+| 0x100034f9, 0x100188a2 | after `GetParent`, child↔parent rect mapping | probably fine |
+| 0x10012bdd | builds a clip region for the **window** DC (`SelectClipRgn` on [inst+0x62]) | window space — correct as-is |
+| 0x10005f5d, 0x10005f8b | init (GetDC/store window DC) + window erase PatBlt | window space — correct as-is |
+| 0x100060b4, 0x10006395 | bounds checks against 0x280/0x15e (640×350) | probably fine |
+
+Note fn 0x10040ed0 mixes both bases: it scales some metrics off the engine display rect
+(`[inst+0x22]+0x3a` / `+0x3e`, i.e. the pinned stage) and the font size off the raw client rect.
+At 1280 wide the two agree by accident, which is why this only ever showed up maximized.
+
 Engine facts:
-- Instance struct: hwnd=[inst+0x66]; window DC=[inst+0x6a]; canvas DC=[[inst+0x22]]+0x6c; field container=[inst+0x1e] (fields at [container], count [container+0x16], mouse XY [container+0x44]/[+0x48], hovered idx [container+0x4e]).
+- Instance struct: hwnd=[inst+0x66]; window DC=[inst+0x6a] (also cached at +0x62); canvas DC=[[inst+0x22]]+0x6c; display rect right/bottom=[[inst+0x22]]+0x3a/+0x3e (left/top +0x32/+0x36); field container=[inst+0x1e] (fields at [container], count [container+0x16], mouse XY [container+0x44]/[+0x48], hovered idx [container+0x4e]).
 - RIP_ProcessEvent 0x100043f5 (esi=arg0 context, magic word 0x9df3; edi=[esi+0x1e]=field container set @0x1000442b). Cases: WM_PAINT 0xf→0x10004537 (present blit 0x1000456f), WM_SETFOCUS 0x07→0x10004512 (caret create 0x1000438c), WM_KILLFOCUS 0x08→0x10004529 (caret destroy 0x10004340), WM_MOUSEMOVE 0x200→0x10005283 (hover hit-test 0x10004035), WM_LBUTTONDOWN 0x201→0x100052e7, WM_LBUTTONUP 0x202→0x1000537d.
 - Hover status line (rollover hint) = mouse-field entry/exit queries doing a `RIP_PORT_COPY` (`2C`) backup/restore of the status region. Hint draw path 0x10013ed0 (strcpy 0x10065431→0x10068910; draw 0x1004ab3e). Hover hit-test 0x10004035 (first loop clears/erases non-hovered fields via 0x10013ed0 + 0x10013ed0's draw; erase label 0x10013ed0→0x1004ab3e).
+  **The scene side is fully readable in `_original/files/ICONS/MENU.*`** — worth reading before
+  touching this path again: `MENU.FN` loads the screen (`$RESET$`, BLUEFADE/BLUEBACK background,
+  then MENU.DEF/MNU/MSE); `MENU.DEF` holds `LAB1..9`, `CMD1..9` and the `MSG1..9` hint strings;
+  `MENU.MNU` draws the 3×3 `TELBUT.BMP` buttons; `MENU.MSE` creates the nine `1M` mouse fields
+  (`ID=1:`…`ID=9:`), then **creates port #1 as the status-line backup** (`!|2p1000` delete,
+  `!|2P10000NO1800010000` define, `!|2C05KJJT8KR10000NO18000000` capture) and registers the
+  entry/exit queries (`!|15000$MCURSOR(4)$$>menu.ent$`, `!|16000$MCURSOR(0)$$>menu.ext$`);
+  `MENU.ENT` pastes port #1 back, selects the **RFF outline font** (`|y…dixon`) and writes
+  `|@HSKA$&MSG<<FIELDID>>$`; `MENU.EXT` just pastes port #1 back. So the hint is drawn with a
+  *scalable* font but erased with a *fixed-size* port paste — any oversizing of that font is
+  unerasable and accumulates.
 - Hot-icon button press mask = pre-rendered `.BMH` highlight-state bitmaps auto-shown while depressed (paired by filename convention, never named in script).
 - Caret IATs: CreateCaret 0x1009664c, DestroyCaret 0x10096650, GetCaretBlinkTime 0x10096654, ShowCaret 0x100966c4, SetCaretPos 0x100966c8, HideCaret 0x100966cc.
 - GDI IATs: GetClientRect 0x10096644, BitBlt 0x100963e4, StretchBlt 0x10096488, SetStretchBltMode 0x10096458, PatBlt 0x100963ec, CreateCompatibleDC 0x100964a0, CreateCompatibleBitmap 0x10096460, SelectObject 0x100963c0, InvalidateRect 0x1009665c, GetDC 0x10096678, ReleaseDC 0x10096674, InvertRect 0x100966dc, Rectangle 0x10096468, LoadCursorA 0x10096680, SetCursor 0x10096670.
 - RIP exports of interest: RIP_ProcessEvent 0x100043f5, RIP_Redisplay 0x100055f9 (re-BLITS the canvas — does NOT re-render), ripGetDisplayRect 0x1003280a, RIP_GetScreenDC 0x100070e0.
+
+## The three `.HLP` files — only one is WinHelp
+
+| File | Size | Format | Contents |
+|---|---|---|---|
+| `RIPTEL.HLP` | 347 KB | **WinHelp** (magic `0x00035f3f`) | the user manual. B+tree directory (page size 1024) with `\|SYSTEM \|TOPIC \|FONT \|CTXOMAP \|KWBTREE \|KWDATA \|KWMAP \|TTLBTREE` |
+| `RIPSCRIP.HLP` | 38 KB | TeleGrafix string resource | 1194 strings: engine error messages **and the engine's internal function-name table** (`RIP_*`, `Device_*`, `picklist*`, `tvarProc*`) |
+| `MESSAGES.HLP` | 18 KB | TeleGrafix string resource | 163 strings: RIPtel UI prompts, dialog text, "Did You Know?" tips |
+
+`RIPSCRIP.HLP` is where the RIPscrip 3.0 spec project's "HLP" evidence tags come from (e.g. id 862
+`RIP_TextWindow`, and the MicroANSI text-mode list). Read with
+`_transform/scripts/dump_hlpres.py <file> [--grep S] [--out F]`.
+
+### "RIPscrip Help File Resource" format (little-endian)
+
+Same container family as `riptel.pho`.
+
+```
+0x00  30 B    "\x04 RIPscrip Help File Resource "   title, \x04-delimited
+0x1e   2 B    04 0a
+0x20   2 B    1a 00                                 DOS EOF + pad
+0x22  WORD    count   = highest string id + 1  (ids 0..15 unused in both files)
+0x24  count x DWORD   absolute file offset per id; 0 = id not defined (sparse)
+      64 B    reserved / padding
+      ...     NUL-terminated 8-bit strings (CP437/CP1252 era)
+```
+
+## About dialog (RT_DIALOG in `.rsrc`)
+
+Tool: `_transform/scripts/dump_dialog.py <exe> --list | --id N [--out FILE]` — walks the
+RT_DIALOG tree and decodes DLGTEMPLATE + every DLGITEMTEMPLATE (id, class, style + STATIC
+sub-style, rect in dialog units, UTF-16 caption).
+
+| | id 490 (**the live one**) | id 2 (unreferenced twin) |
+|---|---|---|
+| `.rsrc` file offset / size | 0x51f4c / 1732 B | 0x5186c / 1760 B |
+| Template rect | 232×154 dialog units, 27 items | 228×170 du, 28 items |
+| Font | 10 pt MS Sans Serif | 10 pt MS Sans Serif |
+| Copyright caption | "© 1996-97" | "© 1997" |
+| Reference dump | `_transform/patch/about.490.old.bin` | `_transform/patch/about.2.old.bin` |
+
+- Shown by `DialogBoxParamA(hInst, 490, NULL, dlgproc 0x40a012, 0)` @**0x40a374**.
+- **Registered vs. unregistered is runtime, not a second template.** 0x40a101…0x40a1fa formats
+  one of four `.data` strings (0x447d9c / 0x447d70 / 0x447d38 / 0x447d0c) and fills control
+  **502** (version line, `SetDlgItemTextA` @0x40a1a4), **504** (`Registered to:`) and **503**
+  (serial). `isRegistered()` 0x40448a is called @0x40a1a6 to choose the branch.
+- **No bitmap control**: the two captionless statics are `SS_ETCHEDHORZ` (209×1 divider) and
+  `SS_BLACKFRAME` (218×88 frame round the address block). The RIPtel logo is drawn by the
+  dlgproc, so scaling the template will not scale or move it.
+- Rescaling the template is length-preserving (only `short` fields change), so it can be done
+  fully in place; growing a **caption** is not — that shifts every following control and needs
+  the template rebuilt (item count/offsets).
 
 ## Ctl3d32.dll
 

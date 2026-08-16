@@ -6,6 +6,8 @@ I am running under linux, but you can leverage wine in order to run any processe
 
 The installer installs under `C:\Program Files (x86)\RIPtel` - I'm going to want to create a new intaller that installs to it goes into `%LocalAppData%\Programs\RIPtel` since the app wants to write files to its' own directory. This doesn't work with modern windows. Will also want to add shortcust for the help files that already get installed as well as an in-application shortcuts folder for the RIPtel dictory opening with explorer... so it's easier to get to..
 
+The RIPScrip version 3.0 language specification is checked out under `~/src/github.com/bbs-land/remote-imaging-protocol/version/3.0/ripscrip/` which are a reverse engineered effort from this application. The application itself is canonical, but should help with finding what to look for a lot of the time. The readme.md and the 1.1 document will be useful to have in context a lot of the time. it will help in cases of diagnosing where certain actions take place.
+
 ## Original Package Contents
 
 ## Tasks
@@ -60,3 +62,7 @@ installer, HLP→HTML). See `DONE.md` / `TODO.md`.
 Build + test commands and the Wine setup are in `research/reverse-engineering.md`.
 The user runs the live app on `DISPLAY=:1` and gives feedback in real time — prefer the
 `telnet://host` launch arg over typing (shared-display keystrokes collide).
+
+Note: if/when creating a wine prefex, and before each launch, check that the
+dpi is set to 192 instead of the default (unset, 96) so it shows decently on
+modern, higher resolution displays.

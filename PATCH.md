@@ -10,8 +10,8 @@ original binaries.
 
 | File | Original MD5 | Patched MD5 | What changed |
 |------|--------------|-------------|--------------|
-| `RIPTEL.EXE`   | `3e343f33…` | `7ad5b678…` | registration, time-bomb, windowed launch, nag, dialogs |
-| `Ripscrip.dll` | `bade8b1f…` | `91dff3c1…` | supersampled scaling, cursor scaling |
+| `RIPTEL.EXE`   | `3e343f33…` | `e26c37d1…` | registration, time-bomb, windowed launch, nag, dialogs, license text, telnet fixes |
+| `Ripscrip.dll` | `bade8b1f…` | `cf37eea5…` | supersampled scaling, cursor scaling, 80×25 text, font-scale + edge fixes |
 | `Ctl3d32.dll`  | (v2.31)     | `656243be…` | loads from the app folder instead of the Windows system dir |
 
 `RIPTEL.INI` / `RIPSCRIP.INI` and `riptel.pho` are shipped pre-seeded (see below);
@@ -54,6 +54,11 @@ they are data files, not code patches.
   - **Requires reasonably modern hardware (~2012 or newer).** The persistent large
     canvas plus a scaled blit on every repaint is more work than the 1997 original;
     on very old machines it may feel sluggish.
+- **Button rollover text is the right size at any window size.** Maximized, the status line under
+  the buttons used to be drawn about 2.7× too large — it ran off both edges of the picture and,
+  because the app erases it by stamping back a fixed-size saved copy, the leftovers piled up and
+  smeared into the screen. It now scales with everything else.
+- **No more thin white line along the top and left of the picture.**
 - **Text cursor scales with the window.** The blinking cursor tracks both position and
   size as the window is resized (including different RIP font/region sizes).
 - **DPI-aware.** The app now declares itself DPI-aware, so the RIP display fills the window
@@ -62,6 +67,19 @@ they are data files, not code patches.
 - **Smooth resize.** Resizing shows a quiet outline while dragging and snaps to the scaled
   image on release, instead of repainting on every frame.
 - **High-resolution performance nag suppressed** ("Video Configuration Suggestion").
+
+## Terminal
+
+- **The text terminal is now 80×25 instead of 80×24.** The engine's built-in geometry reserved
+  the bottom text line for an on-screen status bar that this version never draws, so a row of
+  the display was simply wasted. The full 25 rows now fill the canvas exactly. (The 8×8 text
+  modes gained their missing row too — 43 instead of 42.)
+- **The BBS is told the real window size.** The original never answered the telnet window-size
+  question (NAWS), so hosts fell back to their own default and painted only 24 rows —
+  Synchronet, for example, reported "TERM: 80x24". The client now reports 80×25.
+- **Fixed a bug in the original's telnet negotiation.** RIPtel sent a truncated, unterminated
+  "send location" reply, which caused the BBS to silently swallow everything the client said
+  afterwards — including its terminal type. Now sent correctly and in full.
 
 ## Startup / cosmetic
 
@@ -74,10 +92,14 @@ they are data files, not code patches.
 
 ## Notes for packaging
 
-- Deliverable binaries live under `temp/staged/`. (NOTE: as of this draft, `temp/staged/` still holds
-  the earlier pre-scaling binaries — the current `RIPTEL.EXE` `7ad5b678…` and
-  `Ripscrip.dll` `91dff3c1…` need to be copied in.)
-- Add Start-menu/desktop shortcuts for the help files (`RIPTEL.HLP`, `RIPSCRIP.HLP`) and
-  an in-app shortcut that opens the RIPtel folder in Explorer.
+- The deliverable payload is built by `_transform/scripts/stage.py` into `temp/staged/`
+  (a build output — `temp/` is not checked in, so regenerate it rather than editing it).
+  It copies `_original/files/` verbatim, runs both patchers, converts the shipped text
+  files to Windows CRLF, adds `license.txt` + `license.old.txt`, and blanks the demo
+  phone book.
+- Start-menu/desktop shortcuts and an "open the RIPtel folder in Explorer" shortcut are in
+  the drafted installer script (`_transform/installer/riptel.nsi`, not yet built). Only
+  `RIPTEL.HLP` gets a help shortcut — `RIPSCRIP.HLP` is not a WinHelp file despite the
+  extension, so WinHelp cannot open it.
 
 <!-- Reverse-engineering detail for maintainers is in research/ (research/reverse-engineering.md, research/install-findings.md). -->

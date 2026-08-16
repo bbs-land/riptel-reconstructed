@@ -4,20 +4,29 @@ Open tasks. GFM checkboxes — check when complete, then move the entry to `DONE
 Completed work is in `DONE.md`; RE/patch detail is in `research/reverse-engineering.md`;
 the canonical patches are `_transform/scripts/patch_riptel.py` + `_transform/scripts/patch_ripscrip.py`.
 
-Current build: **RIPTEL.EXE v6** (md5 `671eff3b`) + **Ripscrip.dll v9** (md5 `fa8f38ec`),
-built by the patcher scripts from `_original/files/`. NOT yet copied into `temp/staged/`.
+Current build: **RIPTEL.EXE** md5 `e26c37d1` + **Ripscrip.dll** md5 `cf37eea5`, built by the
+patcher scripts from `_original/files/`. `temp/staged/` is produced by
+`_transform/scripts/stage.py` and is current (smoke-tested in a clean prefix).
 
 ## Bugs
 
-- [ ] **Garbled/accumulated rollover status-line text — FULL-SCREEN ONLY.** Windowed is clean; the "windowed junk" is just the corrupted 1280×960 canvas shown scaled after a full-screen round-trip. Repro: at maximized/full-screen (letterboxed 4:3, present UPSCALE path), hover back-and-forth across the home-screen buttons → the rollover status line accumulates/garbles and bakes into the canvas.
-  **Model (RIPscrip spec + TeleGrafix source comments):** home-screen buttons are RIP mouse fields (`1M`, `ID=1:`..`ID=9:`) with entry/exit queries (MENU.MSE/MENU.ENT) that draw a status line. The status line is a **port-copy save/restore**: entry stamps text; exit restores by copying a backup offscreen port back over it via `RIP_PORT_COPY` (`2C`). So the accumulation is the **port-copy restore failing in the upscale present path**.
-  **Next pass:** (1) re-audit the 5 "incremental blit→invalidate" redirects (0x100094bf,0x100095b4,0x10013caf,0x100334ca,0x100336e0) — confirm each dest is the window DC [inst+0x6a] and NOT an offscreen port↔canvas copy the status-line restore relies on. (2) Trace RIP_PORT_COPY (`2C`) / RIP_GET_IMAGE (`1C`) for the backup port at the upscale scale. Interim option: suppress the hint, or force a hint-region redraw.
-- [ ] **Verify button mask / click / hot-field activity in FULL-SCREEN** (user to check): `.BMH` press-highlight, click firing the host command, `1M`/`1U` hot-field hover (cursor change + status line). Confirm cursor size looks right at various sizes/DPI.
+- [ ] **Confirm the client mouse-cursor size at full-screen / various DPI** (user to check). The rest
+      of the hot-field checklist is now verified headlessly — `.BMH` press-highlight, click firing the
+      host command, and `1M` hover (highlight + status line) all behave correctly maximized. The OS
+      cursor can't be captured by `import`, so its scaled size is the one item left to eyeball.
 - [ ] Launch shows black background ~1 frame (self-corrects). Optional: force a repaint after the init 4:3 snap.
+- [ ] Re-check the remaining unhooked `GetClientRect` sites in Ripscrip.dll for the same
+      "engine sees the real window instead of the 1280×960 stage" class of bug that produced the
+      full-screen status-line defect. Ten sites total; 0x10033ad8 (display) and 0x100410fb (font
+      sizer) are hooked. Most likely next suspect: **0x10027aef** (fn 0x10027a90) sizes an offscreen
+      DC/bitmap from the client rect and then scales by it — at 3440×1355 that both over-allocates
+      and mis-scales. Probably the `RIP_GET_IMAGE`/port-capture path, so it may show up as wrong
+      icon/port captures when maximized. Others: 0x100034f9 + 0x100188a2 (post-`GetParent` mapping),
+      0x10012bdd (clip region for the window DC — window space, correct as-is), 0x10005f5d/0x10005f8b
+      (init + window erase — window space), 0x100060b4/0x10006395 (640×350 bounds checks).
 
 ## Features
 
-- [ ] **Terminal region 80×24 → 80×25 on connect.** On connecting the terminal is set to 80×24; there's no in-canvas status bar in this version, so switch the connect/loading profile to 80×25 (likely one parameter — the row count). Find where the 24-row size is set (INI `TerminalEmulation`/rows, or a hardcoded 24 in the connect path) and bump to 25.
 - [ ] Optional: explicit soft-blur pass on the upscale intermediate (currently HALFTONE downscale is the only blur).
 
 ## About dialog ("About RIPtel Visual Telnet")
@@ -26,55 +35,73 @@ Reached from **Help ▸ About RIPtel** (menu id `TGMENU_ABOUT`) and shown on fir
 **Completely separate from the license** (the license is a single ASCII C string in `.data`
 @0x3d7b4; About is an **RT_DIALOG in `.rsrc`** whose copyright/address/contact text is stored
 as **UTF-16 static-control captions**). Editing one never affects the other — verified: the
-license replacement left About intact. Confirmed there are **two About dialog variants**
-(registered vs. unregistered), captions around `.rsrc` **0x519xx** and **0x520xx**
-(e.g. `All Rights Reserved` @0x5198e/0x52052, `Weems Lane` @0x519d6/0x5209a). Some fields are
-filled at runtime ("Version 3.1 (registered)", `Registered to: "RIPtel User"`, Serial); the
-registered name is already patched (embed `"RIPtel User\0"` @0x447ca8; About name ptr @0x40a1e1).
-The dialog also has the RIPtel logo bitmap. At 192 DPI the window measured ~513×425 px.
-See `research/reverse-engineering.md`.
+license replacement left About intact. At 192 DPI the window measured ~513×425 px.
+Full control-by-control decode: `python3 _transform/scripts/dump_dialog.py _original/files/RIPTEL.EXE --id 490`.
 
-- [ ] **Dump the original About content → `_transform/patch/about.bin.old`** (reference, the
-      way `license.old.bin` captures the original EULA). Identify the About RT_DIALOG(s) — walk
-      `.rsrc` RT_DIALOG (type 5) / trace the `TGMENU_ABOUT` handler — and capture the original
-      **dialog template bytes** for **both** variants (registered + unregistered), byte-exact.
-      The visible text is UTF-16 in those templates, not `.data`.
+**Corrected (2026-08-15):** the two templates are **not** registered vs. unregistered.
+`DialogBoxParamA(hInst, 490, NULL, 0x40a012, 0)` @0x40a374 means **only id 490 is ever shown**;
+id 2 is a near-identical older twin with no reference on this path (keep it in sync anyway, or
+confirm it is dead before ignoring it). Registered vs. unregistered is decided at **runtime
+inside the one dialog** — 0x40a101…0x40a1fa picks between four `.data` format strings
+(0x447d9c / 0x447d70 / 0x447d38 / 0x447d0c) and fills control **502** (version line),
+**504** (`Registered to:`) and **503** (serial). The registered name is already patched
+(embed `"RIPtel User\0"` @0x447ca8; About name ptr @0x40a1e1).
+Also corrected: the template has **no bitmap control** — items 22/23 are `SS_ETCHEDHORZ`
+(a 209×1 divider) and `SS_BLACKFRAME` (a 218×88 box around the address block). So the RIPtel
+logo is **not** a dialog control; it must be drawn by the dlgproc, which means the enlarge task
+has to deal with it separately (there is nothing in the template to scale).
+
 - [ ] **Update the About text content** (new wording — TBD). The captions are UTF-16 inside the
-      dialog template(s); edit them there. Remember to update **both** variants if both can be
-      shown (we force registered, so the registered one is what normally appears).
-- [ ] **YAML-driven string swaps (proposed mechanism).** For the small, *separate* strings —
+      dialog template; edit them there. Reference dumps are already captured (see DONE):
+      `_transform/patch/about.490.old.bin` (live) and `about.2.old.bin` (twin).
+- [ ] **YAML-driven string swaps (proposed mechanism).** For the small, _separate_ strings —
       the About UTF-16 captions (company, copyright year, address, phone/fax/web/email) and any
       small `.data` strings worth centralizing — drive replacements from a
       `_transform/patch/strings.yaml` map (`original: replacement`) that the patcher applies.
-      Constraints to honor:
-      - Encoding per target: **UTF-16LE** for `.rsrc` dialog captions, ASCII for `.data`.
-      - **In-place when `new ≤ old`** (pad the slack — NUL for C strings; for dialog captions
-        keep them NUL-terminated). If `new > old`, a caption grows the DLGTEMPLATE and shifts
-        every following control → must **rebuild the template** (fix item count/offsets), not
-        just overwrite. Prefer keeping replacements ≤ original length to stay in-place.
-      - Match on the exact original string (optionally scoped by section/resource) so a value
-        that appears in several dialogs is only swapped where intended.
-      - Adds a `pyyaml` dependency (or use a trivial `key = value` file to avoid it).
-      - Scope note: this is for the **About** (and other small separate strings). The license
-        header is **not** a separate string — it's replaced wholesale via `license.new.bin`.
+      Constraints to honor: - Encoding per target: **UTF-16LE** for `.rsrc` dialog captions, ASCII for `.data`. - **In-place when `new ≤ old`** (pad the slack — NUL for C strings; for dialog captions
+      keep them NUL-terminated). If `new > old`, a caption grows the DLGTEMPLATE and shifts
+      every following control → must **rebuild the template** (fix item count/offsets), not
+      just overwrite. Prefer keeping replacements ≤ original length to stay in-place. - Match on the exact original string (optionally scoped by section/resource) so a value
+      that appears in several dialogs is only swapped where intended. - Adds a `pyyaml` dependency (or use a trivial `key = value` file to avoid it). - Scope note: this is for the **About** (and other small separate strings). The license
+      header is **not** a separate string — it's replaced wholesale via `license.new.bin`.
 - [ ] **Enlarge the About dialog + its text ~50% in each dimension.** Scale the dialog
       template's `cx`/`cy` and every control's `x`/`y`/`cx`/`cy` by 1.5 (dialog units), and
-      bump the dialog **font point size ~1.5×** so the text itself is larger (not just the
-      box). Account for the logo **bitmap** (it won't auto-scale — either swap for a larger
-      bitmap or center it in the bigger dialog). The patcher already parses dialog templates
-      (the DS_CENTER walk in `build()`), so it's the natural place to add this.
+      bump the dialog **font point size ~1.5×** (currently 10 pt MS Sans Serif) so the text
+      itself is larger, not just the box. Template is **232×154 dialog units, 27 items**.
+      Doable purely in place: scaling only rewrites existing `short` fields, so the template
+      length never changes and no offsets shift (unlike a caption edit that grows). The
+      patcher already walks dialog templates (the DS_CENTER pass in `build()`), and
+      `_transform/scripts/dump_dialog.py` already has the full DLGTEMPLATE/DLGITEMTEMPLATE
+      parser to lift. Note the logo is drawn by the dlgproc, not a control — scaling the
+      template will not move or resize it.
 
 ## Deliverable / installer (original CLAUDE.md goals)
 
-- [ ] Copy the current patched binaries into `temp/staged/` (it still has the pre-scaling EXE + unpatched DLL): `RIPTEL.EXE` md5 `671eff3b…`, `Ripscrip.dll` md5 `fa8f38ec…`. Re-verify the full pipeline (launch, resize both ways, connect, mouse, cursor, Alt+Enter) in a clean prefix; record final MD5s in `research/reverse-engineering.md`.
 - [ ] Finalize `PATCH.md` (end-user changelog) — already at repo root; confirm it reflects the shipped build.
-- [ ] Build a new installer targeting `%LocalAppData%\Programs\RIPtel` (per-user, writable app dir). Seed the INIs (path-substituted `{INSTALLDIR}`). Add shortcuts for the help files (`RIPTEL.HLP`, `RIPSCRIP.HLP`) and an in-app shortcut that opens the RIPtel folder in Explorer.
-- [ ] **Staging must CRLF-convert the human-readable `.txt` files.** The repo stores all `.txt`
-      as **LF** (`.gitattributes`: `.txt` is normal text — including `_original/` readme/`*.TXT`;
-      byte-exact still applies to binaries via LFS and to DOS-era app-data like `.rip/.fn/.ini`).
-      So the **build/staging step that populates `temp/staged/`** (before the installer/packager
-      run) must convert the shipped text files **LF→CRLF** for Windows — `license.txt`
-      (ISC+rights notice), the original EULA as `license.old.txt`, any readme, etc. Do it in
-      Python (`text.replace('\r\n','\n').replace('\n','\r\n')`), not sed.
-- [ ] Convert `RIPtel/RIPSCRIP.HLP` → `docs/RIPSCRIP.html` (standalone: html/head/body; inline image assets as `data:` URLs).
-- [ ] Convert `RIPtel/RIPTEL.HLP` → `docs/RIPTEL.html` (same, standalone with inlined images).
+- [ ] **Build the installer.** The script is written and reviewable —
+      `_transform/installer/riptel.nsi` (NSIS, per-user `%LOCALAPPDATA%\Programs\RIPtel`,
+      `RequestExecutionLevel user`, HKCU only): payload from `temp/staged/`, INI seeding with
+      `{INSTALLDIR}` resolved into `%LOCALAPPDATA%\VirtualStore\Windows\`, Start-menu shortcuts
+      (app, RIPtel Help via winhlp32, **RIPtel Folder → Explorer**, Patch Notes, Uninstall),
+      optional desktop shortcut, `telnet://` URL handler under HKCU, Add/Remove Programs entry,
+      and an uninstaller. **It has never been compiled or run** — no NSIS toolchain in this
+      environment (`makensis` absent; `nsis` is available via `apt` but that needs sudo). To
+      finish: install NSIS, `makensis -DVERSION=3.1.0 _transform/installer/riptel.nsi`, then
+      test install/launch/uninstall in a clean Wine prefix (`freshprefix.sh` shows the shape).
+      Unverified specifics to check on first build: the `${WordReplace}` INI-seeding loop,
+      whether `winhlp32.exe` is present on the target (Windows 7+ ships it only as an optional
+      download — may need a fallback), and that `File /r` picks up the empty `Files\` dir.
+- [ ] Convert `RIPTEL.HLP` → `docs/RIPTEL.html` (standalone: html/head/body; inline image assets
+      as `data:` URLs). **This is the only one of the three `.HLP` files that is actually WinHelp**
+      (magic 0x00035f3f, 347 KB, internal files `|SYSTEM |TOPIC |FONT |CTXOMAP |KWBTREE |KWDATA
+    |KWMAP |TTLBTREE`). Needs a real WinHelp reader: B+tree directory → `|TOPIC` (LZ77 +
+      phrase compression) → RTF-ish topic text → `|bm*` bitmaps. No decompiler is installed
+      (`helpdeco` absent, `nsis`/`innoextract`-style tooling absent); either add one or write the
+      reader. Not started — a half-working converter is worse than none.
+- [x] ~~Convert `RIPSCRIP.HLP` → `docs/RIPSCRIP.html`~~ — **premise was wrong, dropped.**
+      `RIPSCRIP.HLP` and `MESSAGES.HLP` are _not_ WinHelp and are not user-facing documentation:
+      they are TeleGrafix "RIPscrip Help File Resource" indexed **string tables** (same container
+      family as `riptel.pho`). Nothing to render as a help page. See DONE / research for the format
+      and `_transform/scripts/dump_hlpres.py` to read them.
+      ⚠ Knock-on: the installer must **not** create a Start-menu shortcut for `RIPSCRIP.HLP` —
+      WinHelp/`hh.exe` cannot open it. Only `RIPTEL.HLP` is a real help file.

@@ -92,6 +92,14 @@ def build(src, dst):
     # esi = RIP instance at the call site; hwnd=[esi+0x66]; hdcDest=arg1(+8), hdcSrc=arg6(+0x1c)
     #   Skip entirely while a resize drag is in progress (G_RESIZING) — the window is repainted
     #   once when the drag ends.
+    #   Canvas edge fix-up (the two 1px BitBlts after the PatBlt): a RIP scene's background fill
+    #   covers device rows/cols 1..N-1, never 0 — on a fresh canvas (an uninitialized DDB, i.e.
+    #   white) that leaves a 1px WHITE line down the left edge and across the top of the stage.
+    #   Stock it sat at the very screen edge at 640x480; here it lands inside the letterbox and
+    #   reads as a glitch. (ANSI/terminal clears do cover row/col 0, which is why it only shows on
+    #   RIP scenes.) Cheapest exact fix: replicate col 1 -> col 0 and row 1 -> row 0 on the canvas
+    #   before presenting — no coordinate transform changes, so the mouse-remap and caret hooks
+    #   keep their exact 1280x960 -> dest mapping.
     present_hook = """
         cmp  dword ptr [0x%x], 0
         jz   pres_go
@@ -148,6 +156,26 @@ def build(src, dst):
         push 0
         push dword ptr [ebp+8]
         call dword ptr [0x100963ec]
+        push 0x00cc0020
+        push 0
+        push 1
+        push dword ptr [ebp+0x1c]
+        push %d
+        push 1
+        push 0
+        push 0
+        push dword ptr [ebp+0x1c]
+        call dword ptr [0x100963e4]
+        push 0x00cc0020
+        push 1
+        push 0
+        push dword ptr [ebp+0x1c]
+        push 1
+        push %d
+        push 0
+        push 0
+        push dword ptr [ebp+0x1c]
+        call dword ptr [0x100963e4]
     nofill:
         push 4
         push dword ptr [ebp+8]
@@ -216,7 +244,7 @@ def build(src, dst):
         mov  esp, ebp
         pop  ebp
         ret  36
-    """ % (G_RESIZING, G_HWND, STAGE_W,
+    """ % (G_RESIZING, G_HWND, STAGE_H, STAGE_W, STAGE_W,
            G_INTERDC, G_INTERDC, TH, TW, G_INTERBMP, G_INTERDC, G_INTERDC,
            STAGE_H, STAGE_W, TH, TW, G_INTERDC,
            TH, TW, G_INTERDC,
@@ -574,9 +602,19 @@ def build(src, dst):
     print("  [ok] .patch section: gcr@0x%x present@0x%x rawoff 0x%x" % (SECT_VA, HOOK_B, new_rawoff))
 
     # A: redirect GetClientRect call in display-resize (0x10033ad8) -> gcr hook
-    rel = (SECT_VA - (0x10033ad8 + 5)) & 0xffffffff
-    patch(T(0x10033ad8), bytes([0xFF,0x15,0x44,0x66,0x09,0x10]),
-          bytes([0xE8]) + rel.to_bytes(4,'little') + b'\x90', "display GetClientRect->hook")
+    #    ...and in the scalable-font sizer (0x100410fb). Fn 0x10040ed0 derives the point size
+    #    of RIP scalable text as clientW*72/refW, clientH*72/refH -- from the REAL window client
+    #    rect, while the very same function scales other metrics off the engine's display rect
+    #    ([inst+0x22]+0x3a/0x3e), which we pin to the 1280x960 stage. In a 1280-wide window the
+    #    two agree by luck; maximized (e.g. 3440 wide) the font comes out ~2.7x too big, so the
+    #    button rollover status line renders huge and clipped to the canvas edges -- the
+    #    "full-screen-only garbled rollover status line". Pinning this rect to the stage makes
+    #    both bases agree at every window size; the present's StretchBlt does the scaling.
+    for site, what in ((0x10033ad8, "display"), (0x100410fb, "font-sizer")):
+        rel = (SECT_VA - (site + 5)) & 0xffffffff
+        patch(T(site), bytes([0xFF,0x15,0x44,0x66,0x09,0x10]),
+              bytes([0xE8]) + rel.to_bytes(4,'little') + b'\x90',
+              "%s GetClientRect->hook @0x%x" % (what, site))
     # B: redirect present BitBlt (0x1000456f) -> StretchBlt hook
     rel = (HOOK_B - (0x1000456f + 5)) & 0xffffffff
     patch(T(0x1000456f), bytes([0xFF,0x15,0xE4,0x63,0x09,0x10]),
@@ -626,6 +664,43 @@ def build(src, dst):
         rel = (RESET_VA - (site + 5)) & 0xffffffff
         patch(T(site), bytes([0xFF,0x15,0x4C,0x66,0x09,0x10]),
               bytes([0xE8]) + rel.to_bytes(4,'little') + b'\x90', "CreateCaret->reset @0x%x" % site)
+
+    # L: terminal text region -> the row counts RIPscrip actually specifies (80x25 for the
+    #    mode RIPtel runs).
+    #    The engine keeps per-text-mode geometry in two parallel WORD tables in .rdata:
+    #      cols[] @0x100760c8 = {80, 91, 80, 91, 40}   <- matches the spec exactly
+    #      rows[] @0x100760d8 = {42, 42, 24, 24, 39}   <- every entry is short
+    #    indexed by RIP_TEXT_WINDOW's <size> parameter (0=8x8, 1=7x8, 2=8x14, 3=7x14,
+    #    4=16x14; the per-mode cell size is the byte pair table @0x100760b8). 0x10008577
+    #    builds the default text window as SetRect(0,0,cols[m]-1,rows[m]-1) and hands it to
+    #    RIP_TEXT_WINDOW (0x10008034), which stores cols at record+0x24 and rows at +0x25.
+    #    All eight callers of 0x10008577 are mode-change / reset paths, so RIP_RESET_WINDOWS
+    #    (`!|*`) and the mode commands pick this table up too.
+    #    The RIPscrip 3.0 spec's own size table -- and RIPtel's shipped MESSAGES.HLP, which
+    #    lists the modes as "80x43, 91x43, 80x25, 91x25, 40x25" -- give 43/43/25/25/25.
+    #    Text coords live in a 640x350 virtual space (consts 0x27f/0x15d in 0x10008034):
+    #    25 x 14 = 350 and 43 x 8 = 344 both fit, so the stock values reserve a bottom line
+    #    for RIPscrip 1.x's in-canvas status bar, which this version never draws -- the row
+    #    is simply wasted. At the 1280x960 stage, mode 2's cell is 38.4px and 25 rows fill it
+    #    exactly.
+    #    **Mode 4 (16x14) is deliberately LEFT ALONE at its stock 39.** It looked like a
+    #    copy/paste slip (39 = cols[4]-1, and 39 x 14 = 546 overruns the 350-line text space),
+    #    but the maintainer's read is that 39 is correct for that mode's terminal font face,
+    #    so it stays stock until someone confirms otherwise. See TODO.
+    SPEC_ROWS = {0: (43, '8x8'), 1: (43, '7x8'), 2: (25, '8x14'), 3: (25, '7x14')}
+    STOCK_ROWS = {0: 42, 1: 42, 2: 24, 3: 24}
+    for m, (rows, name) in SPEC_ROWS.items():
+        patch(T(0x100760d8) + 2*m, STOCK_ROWS[m].to_bytes(2, 'little'), rows.to_bytes(2, 'little'),
+              "text rows %d->%d mode %d (%s)" % (STOCK_ROWS[m], rows, m, name))
+    assert struct.unpack('<H', d[T(0x100760d8)+8:T(0x100760d8)+10])[0] == 39, \
+        "rows[4] (mode 4, 16x14) must stay at its stock 39"
+    #    ...and the ANSI DECSTBM (ESC[r) "no parameters" default bottom margin, which is
+    #    likewise a hardcoded 24 (three sites in the CSI handler 0x10037067). It is capped
+    #    to the live row count right after, so 25 simply means "whole window" again.
+    for site in (0x100370ab, 0x100370bc, 0x100370d3):
+        patch(T(site), bytes([0x66, 0xC7, 0x45, 0xFE, 0x18, 0x00]),
+              bytes([0x66, 0xC7, 0x45, 0xFE, 0x19, 0x00]),
+              "DECSTBM default bottom 24->25 @0x%x" % site)
 
     open(dst, 'wb').write(d)
     print("done ->", dst)
