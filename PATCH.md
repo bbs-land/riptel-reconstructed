@@ -11,7 +11,7 @@ original binaries.
 | File | Original MD5 | Patched MD5 | What changed |
 |------|--------------|-------------|--------------|
 | `RIPTEL.EXE`   | `3e343f33…` | `e26c37d1…` | registration, time-bomb, windowed launch, nag, dialogs, license text, telnet fixes |
-| `Ripscrip.dll` | `bade8b1f…` | `cf37eea5…` | supersampled scaling, cursor scaling, 80×25 text, font-scale + edge fixes |
+| `Ripscrip.dll` | `bade8b1f…` | `a84357ef…` | supersampled scaling, cursor scaling, 80×25 text, font-scale + edge fixes |
 | `Ctl3d32.dll`  | (v2.31)     | `656243be…` | loads from the app folder instead of the Windows system dir |
 
 `RIPTEL.INI` / `RIPSCRIP.INI` and `riptel.pho` are shipped pre-seeded (see below);
@@ -80,6 +80,11 @@ they are data files, not code patches.
 - **Fixed a bug in the original's telnet negotiation.** RIPtel sent a truncated, unterminated
   "send location" reply, which caused the BBS to silently swallow everything the client said
   afterwards — including its terminal type. Now sent correctly and in full.
+- **This build identifies itself as a distinct RIPscrip revision.** When a BBS asks "are you a RIP
+  terminal?", stock RIPtel answers `RIPSCRIP030001`; this build answers `RIPSCRIP030002` — the same
+  RIPscrip **3.0** language level, one revision up, so a host that cares can tell a patched client
+  from a stock one. Nothing about what the client understands changed. The `$RIPVER$` script
+  variable reports the same value.
 
 ## Startup / cosmetic
 
@@ -92,7 +97,7 @@ they are data files, not code patches.
 
 ## Notes for packaging
 
-- The deliverable payload is built by `_transform/scripts/stage.py` into `temp/staged/`
+- The deliverable payload is built by `./run/stage` into `temp/staged/`
   (a build output — `temp/` is not checked in, so regenerate it rather than editing it).
   It copies `_original/files/` verbatim, runs both patchers, converts the shipped text
   files to Windows CRLF, adds `license.txt` + `license.old.txt`, and blanks the demo

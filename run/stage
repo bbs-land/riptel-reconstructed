@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+#
+# Build the shippable payload into ./temp/staged/ from scratch.
+#
+#   ./run/stage                 build into temp/staged/
+#   ./run/stage --out DIR       build somewhere else
+#
+# What it does (the real work is _transform/scripts/stage.py; this script exists to make it
+# one command and to sort out the Python environment):
+#
+#   1. delete temp/staged/ and recreate it empty
+#   2. copy _original/files/ in byte-exact, then run both patchers over it
+#      (RIPTEL.EXE, Ripscrip.dll), regenerate the installer's version.nsh from version.json,
+#      normalize line endings, blank the demo phone book
+#   3. overlay _transform/both/  -> temp/staged/
+#   4. overlay _transform/inner/ -> temp/staged/, overwriting
+#
+# Overlays are the supported way to add or replace files in the deliverable without touching
+# a script. Subdirectories are preserved, inner/ overrides both/, and both override the
+# patched payload. (_transform/outer/ is NOT staged -- those files ship beside the installer
+# only and never get installed.)
+#
+# The patchers need the `keystone-engine` assembler. This script uses, in order:
+#   $RIPTEL_PYTHON if set, else the system python3 if keystone imports, else ./temp/venv --
+#   creating it and pip-installing keystone-engine the first time (temp/ is gitignored).
+# Set RIPTEL_NO_VENV=1 to make a missing keystone a hard error instead.
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+STAGE_PY="$REPO/_transform/scripts/stage.py"
+VENV="$REPO/temp/venv"
+
+has_keystone() { "$1" -c 'import keystone' >/dev/null 2>&1; }
+
+pick_python() {
+    if [[ -n "${RIPTEL_PYTHON:-}" ]]; then
+        has_keystone "$RIPTEL_PYTHON" || {
+            echo "run/stage: \$RIPTEL_PYTHON ($RIPTEL_PYTHON) cannot import keystone" >&2
+            exit 1
+        }
+        echo "$RIPTEL_PYTHON"; return
+    fi
+    if has_keystone python3; then command -v python3; return; fi
+    if [[ -x "$VENV/bin/python3" ]] && has_keystone "$VENV/bin/python3"; then
+        echo "$VENV/bin/python3"; return
+    fi
+    if [[ -n "${RIPTEL_NO_VENV:-}" ]]; then
+        echo "run/stage: keystone-engine is not installed and RIPTEL_NO_VENV is set." >&2
+        echo "           pip install keystone-engine, or set \$RIPTEL_PYTHON." >&2
+        exit 1
+    fi
+    echo "run/stage: keystone-engine not found; setting up $VENV (one time)" >&2
+    python3 -m venv "$VENV" >&2
+    "$VENV/bin/pip" install --quiet --upgrade pip >&2
+    "$VENV/bin/pip" install --quiet keystone-engine >&2
+    has_keystone "$VENV/bin/python3" || {
+        echo "run/stage: keystone-engine install did not take; check $VENV" >&2
+        exit 1
+    }
+    echo "$VENV/bin/python3"
+}
+
+PY="$(pick_python)"
+echo "[run/stage] python: $PY"
+exec "$PY" "$STAGE_PY" "$@"

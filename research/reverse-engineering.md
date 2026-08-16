@@ -27,16 +27,65 @@ DPI-aware, and **scales its RIP graphics cleanly to any window size** (supersamp
 ## Toolchain / paths (recreate as needed)
 
 - **Patchers:** `../_transform/scripts/patch_riptel.py`, `../_transform/scripts/patch_ripscrip.py` — need `keystone-engine`.
+- **Version:** `version.json` at the repo root is the single source of truth.
+  `../_transform/scripts/buildversion.py` derives from it (`version_number()`), the patchers import
+  it for their build banner, and `run/stage` regenerates the gitignored
+  `../_transform/installer/version.nsh` that `riptel.nsi` includes. Run it bare to see everything
+  it derives; `--nsh` rewrites the NSIS include.
+  ⚠ The **RIPscrip version reply is NOT derived from version.json** — it is the RIPscrip language
+  level, hardcoded as `RIPVER` in `patch_ripscrip.py`. Same for the app's own `"3.1"` literal,
+  which is currently left at stock. See the Versioning section of `../TODO.md`.
 - **keystone venv:** `python3 -m venv <SCRATCH>/venv && <SCRATCH>/venv/bin/pip install keystone-engine`.
 - **Disassembly:** `objdump -d` of the `_original/files/` binaries (AT&T). Note objdump misaligns in
   a few data-adjacent spots (e.g. around 0x10065431) — disassemble from the exact file
   offset there.
-- **RIPscrip 3.x spec** (user's in-progress protocol RE; this app is the CANONICAL
-  interpretation): `/home/tracker1/src/github.com/bbs-land/remote-imaging-protocol (original)/version/3.x/ripscrip/`.
-  Cross-references HLP + demo corpus + SyncTERM. Most relevant:
-  `11-level-1-commands.md` (RIP_MOUSE `1M`, RIP_BUTTON `1U`, RIP_BUTTON_STYLE),
-  `12-level-2-commands.md` (`2C` RIP_PORT_COPY), `14-host-commands.md` (mouse-field
-  entry/exit queries, `ID=n:`, `$FIELDID$`, status line).
+- **RIPscrip 3.x spec** (maintainer's in-progress protocol RE; **this app is the CANONICAL
+  interpretation** — where they disagree, the binary wins and the spec should be corrected).
+  Two checkouts exist and they use **different file-naming schemes**; cite the right one:
+  - **Current / primary — use this:** `~/src/github.com/bbs-land/remote-imaging-protocol/version/3.0/ripscrip/`
+    (dotted names). Keep in context: `README.md` + `1.1-protocol-and-command-hierarchy.md`;
+    `1.4-terminal-ansi-view.md` has the text-mode size table; `9.0-command-reference.md` is the
+    opcode index; `4.2-mouse-fields-and-pointer.md` / `4.3-buttons.md` cover `1M` / `1U`;
+    `5.0-host-commands.md` + `5.5-file-transfer-and-queries.md` cover queries and `$FIELDID$`.
+  - Older layout, still on disk: `…/remote-imaging-protocol (original)/version/3.x/ripscrip/`
+    (numbered `01-`…`22-`). Earlier notes in this file cite `11-level-1-commands.md`,
+    `12-level-2-commands.md` and `14-host-commands.md` — those are this tree, not the one above.
+
+## Building the deliverable — `./run/stage`
+
+One command builds `temp/staged/` from scratch. `run/stage` is a thin entry point; the work is in
+`_transform/scripts/stage.py`. It picks a Python with `keystone-engine`, falling back to creating
+`temp/venv` and pip-installing it on first run (`$RIPTEL_PYTHON` overrides; `RIPTEL_NO_VENV=1`
+makes a missing keystone a hard error instead of bootstrapping).
+
+Order of operations — **later steps overwrite earlier ones**:
+
+1. `temp/staged/` deleted and recreated; `_original/files/` copied in byte-exact
+2. both patchers run from the **pristine** inputs (never from a previous stage)
+3. CRLF for `readme.txt`, `RIPTEL.INI`, `RIPSCRIP.INI`
+4. `riptel.pho` blanked to its 150-byte header
+5. `PATCH.md` → `PATCH.txt`, then the overlay trees
+6. manifest + MD5s
+
+**Overlay trees** — the supported way to add or replace deliverable files without editing a
+script. Copied recursively (subdirectories preserved), text files (`.txt .md .ini .nfo .diz .bat
+.cmd`) get LF→CRLF, everything else is byte-exact so binaries are safe to drop in. Each file is
+logged, and one that shadows something already staged is marked `(REPLACES staged file)` so it is
+never silent.
+
+| Dir | In the distribution zip | Inside `<INSTALLDIR>` | Staged by `run/stage`? |
+|---|---|---|---|
+| `_transform/both/` | yes | yes | yes, first |
+| `_transform/inner/` | no | yes | yes, last (wins) |
+| `_transform/outer/` | yes | **no** | **no** — never staged, never installed |
+
+The distribution zip (not built yet — see TODO) is the generated installer plus `both/` plus
+`outer/`. `inner/` reaches the user only inside the installer payload, which is why it is staged
+but not zipped; `outer/` is the mirror case — zipped but never staged.
+
+`both/` currently holds `license.txt` (the project notice, also used as the installer's
+`MUI_PAGE_LICENSE`) and `license.old.txt` (the stock TeleGrafix EULA). Filenames in the overlays
+are shipped verbatim — there is no rename map, so name the source file what it should ship as.
 
 ## Build + test (Wine)
 
@@ -58,6 +107,38 @@ cd "$APP"; setsid "$R/bin/wine" RIPTEL.EXE "telnet://vert.synchro.net" </dev/nul
   triggers wine WM_KILLFOCUS (destroys the OS caret; unrecoverable synthetically) and does
   NOT go through the modal resize loop (so WM_ENTERSIZEMOVE/EXITSIZEMOVE-based behavior and
   real maximize must be verified by a human).
+
+### Test harnesses — what to rebuild, and the traps
+
+The harnesses live in the session scratch dir and are **disposable**; what is worth keeping is the
+inventory and the gotchas. Rebuild as needed.
+
+| Helper | What it does |
+|---|---|
+| `run.sh [telnet://host]` | launch the app in a prefix on `DISPLAY=:1`; prefer the URL arg over typing |
+| `kill.sh` | `wineserver -k` per prefix — see the trap below |
+| `freshprefix.sh <prefix> <payload>` | clean Win7 prefix at 192 DPI, `ctl3d32` deleted from `system32`+`syswow64`, payload into `%LocalAppData%\Programs\RIPtel`, INIs seeded into `%WINDIR%` |
+| `shot.sh <out.png>` | screenshot the main window — look the window id up **each time**, it changes per run |
+| `xin.py` | XTEST input (`move/click/press/release/key/type/find/activate/resize`), needs `python-xlib` |
+| `tnsniff.py` | local listener that logs telnet negotiation |
+| `tnproxy.py` | transparent proxy to a real BBS logging IAC both ways — this is what found the SEND-LOCATION bug |
+| `tnrows.py` / `tnpos.py` | row-count / cursor-addressing probes |
+| `tnrip.py` / `tnmode.py` | row counts across RIP reset phases / per text mode. **Prefer `tnmode.py`** — it implements the wire framing correctly |
+| `tnripver.py <port>` | probes `ESC[!` / `ESC[<n>!` and dumps the raw RIPscrip version reply |
+
+Traps, each of which cost real time:
+
+- ⚠ **Never `pkill -f RIPTEL.EXE`.** The `-f` matches the *agent harness's own* command line and
+  kills the session shell. Use `wineserver -k` with `WINEPREFIX` set.
+- ⚠ **The client defers its telnet reply by ~one input event** — probe *n*'s answer arrives in
+  probe *n+1*'s read window, so the first probe after connect looks dropped. Drain across probes
+  and shift by one, or send one probe per connection. A fixed read window per probe makes a
+  perfectly consistent mapping look scrambled.
+- ⚠ **Wire framing** for RIP scenes silently no-ops commands when wrong — see the framing rules in
+  Terminal text geometry below.
+- **House rule (maintainer's request): never leave a connected BBS window open.** Kill the app as
+  soon as a test finishes. Use the local harnesses where possible and only hit a real BBS
+  (`vert.synchro.net`) when the test genuinely needs one.
 
 ## Design decisions
 
@@ -82,6 +163,17 @@ Cracks & cosmetics:
 - Registered name: embed `"RIPtel User\0"`@0x447ca8 (over dead "Unregistered evaluation edition"); About @0x40a1c3 `74 1c`→`eb 1c`, name ptr @0x40a1e1 →0x447ca8.
 - High-res perf nag: @0x409e07 `7c 4b`→`eb 4b`.
 - DS_CENTER OR'd into 15 dialog templates (.rsrc walk).
+
+**Negative findings — verified ABSENT, do not go looking again:**
+- **No self-integrity / checksum test** anywhere in RIPTEL.EXE. The patched binary is never
+  validated against itself, which is why in-place `.data` and `.text` edits just work.
+- **No second date check inside Ripscrip.dll.** The 60-day expiry lives entirely in the EXE and is
+  gated behind `isRegistered()`, so forcing that predicate to 1 kills it outright — there is no
+  independent time bomb in the engine to find.
+- **The startup License/EULA modal is NOT an eval nag.** It is first-run-only, gated by a saved
+  acceptance flag in the INI rather than by registration, so it is left in place deliberately
+  (see `install-findings.md` §11.3). The eval "days remaining / expired" dialogs are all downstream
+  of `isRegistered()` and never fire.
 
 Injected `.patch` section @ VMA **0x495000** (RVA 0x95000, chars 0x60000020):
 - `create_stub` — prepended **DPI-aware injection** (`GetModuleHandleA("user32.dll")`@0x45b670 → `GetProcAddress("SetProcessDPIAware")`@0x45b72c → call), then window sizing (content 1280×960, fallback 800×600) / centering / style (WS_OVERLAPPEDWINDOW 0x00CF0000). Strings at section **+0xF00** "user32.dll", **+0xF20** "SetProcessDPIAware".
@@ -153,6 +245,14 @@ Getting this wrong silently no-ops commands and produces false negatives:
 - after `!|*` re-send the prologue `!|J10|n2000|M08|fZKQO` before any command taking coordinate
   arguments — the reset restores default base math / coordinate size, so MegaNum args are
   otherwise misparsed. (`ICONS/TELPORT.FN` does exactly this after BLUEFADE, with a comment.)
+  Commands may share one line: `!|J10|n2000|M08|fZKQO|w…`.
+
+**Row-count test recipe** (the maintainer's, and what `tnmode.py` automates): ANSI clear
+(`ESC[2J ESC[H`) → RIP reset (`\r\n!|*|#|#|#\r\n`) → prologue → set the text mode
+(`!|w<x0><y0><x1><y1><wrap><size>`, MegaNum base-36 args) → `|#|#|#` + CRLF → ANSI clear → paint
+rows with absolute cursor addressing (`ESC[<row>;1H`) and count what actually lands. The
+alternative, if a wire harness is inconvenient, is dropping a `.RIP` file into the runtime's
+`ICONS\` and loading it from the menu.
 
 0x10008577 builds the default text window as `SetRect(0,0,cols[m]-1,rows[m]-1)` and calls
 RIP_TEXT_WINDOW 0x10008034, which stores **cols at record+0x24 and rows at record+0x25** of the
@@ -255,6 +355,65 @@ Stubs & redirects:
 - `caret_reset` — transparent CreateCaret thunk: zero G_CARETW then jmp real CreateCaret, so a WM_SETFOCUS recreate while resized re-scales next SetCaretPos. Redirect the 4 CreateCaret sites 0x100043ca/0x10007ac7/0x10007fe4/0x10008384 (`ff154c660910`).
 - `killfocus_hook` — on WM_KILLFOCUS clear the stuck rollover hint: point hover hit-test 0x10004035 at off-field coords (clears every field's highlight+hint) then destroy the caret. Redirect the WM_KILLFOCUS dispatch je @0x10004457 (RIP_ProcessEvent case).
 - `my_loadcursor` — LoadCursorA wrapper: for SYSTEM cursors (hInst==0) size to track the canvas scale (size = 32·dw/1280 = dw/40 from the 4:3 dest, clamp [8,256]) via LoadImageA (resolved through GetProcAddress@0x100965ac / GetModuleHandleA@0x1009659c / LoadLibraryA@0x100965f8), cached by (idc,size); app cursors pass through. Redirect the 6 standard LoadCursorA sites 0x10006523,0x10034549,0x10034558,0x100345d3,0x1003460f,0x1003467a (`ff1580660910`). Client-arrow set fn: 0x10034635 (via WM_SETCURSOR case 0x100045bd).
+
+## RIPscrip version reply / `$RIPVER$` (Ripscrip.dll `.data`)
+
+One 14-byte literal at **VMA 0x100803b0** (file 0x7e9b0) serves both the auto-sense reply and the
+`$RIPVER$` text variable, so they can never disagree. Stock value **`RIPSCRIP030001`**
+(`RIPSCRIP` + `MMmmrr` = language level 03.00.01) followed by a **2-byte NUL pad** before the next
+string, so 15 chars is the in-place ceiling.
+
+It lives in the terminal-identification cluster, which is the giveaway that this is the auto-sense
+string:
+
+```
+"%s%c\0" | "RIPSCRIP030001\0\0" | "\x1b[?6;128;1c\0" | "\x1b[?6;128;1;2c\0" | "\x1b[%hd;%hdR\0" | "\x1b[0n\0"
+ 0x100803a8   ^0x100803b0            DA reply            DA reply (2)           CPR                DSR
+```
+
+Three references, two consumers:
+
+| VA | Role |
+|---|---|
+| `0x10035627` | `ESC[!` version query, default/param `0` — sends the string **bare, no CR/LF** |
+| `0x10035658` | `ESC[3!` variant — `sprintf("%s%c", str, 0x0D)`, then the send helper adds the LF |
+| `0x1004b6d1` | `$RIPVER$` getter; returns the same pointer. Writes set a flag and return NULL (read-only) |
+
+The handler at `0x100355e1` dispatches on the CSI numeric parameter (`[eax]` = param array,
+`[eax+0x14]` = param count, defaulted when 0). **Verified live** (`tnripver.py`, patched build):
+
+| Query | On the wire |
+|---|---|
+| `ESC[!` / `ESC[0!` | `RIPSCRIP030002` — 14 bytes, no terminator |
+| `ESC[1!`, `ESC[2!` | *nothing* — these cases call `0x10031420(inst, 0/1)` and never send |
+| `ESC[3!` | `RIPSCRIP030002\r\n` — 16 bytes |
+| `ESC[4!` and up | *nothing* (default case) |
+
+⚠ **Test-harness trap:** the client defers its reply by roughly one input event — probe *n*'s
+answer arrives during probe *n+1*'s read window, and the first query after connect looks like it
+was dropped. Reading a fixed window per probe makes the whole mapping look scrambled and
+inconsistent between runs. Drain across probes and shift by one, or send a single probe per
+connection.
+
+**Patched** (patch M in `patch_ripscrip.py`) to a hardcoded **`RIPSCRIP030002`** — the `RIPVER`
+constant at the top of that file. Same language level (RIPscrip **3.0**), revision 1 → 2, purely so
+a host can distinguish this patched client from a stock one. Nothing about what the engine
+understands changes. **No CR/LF is appended** — bare is what RIPterm and SyncTERM both send, hosts
+time out in ~1–1.5 s waiting for it, and the CR/LF form is already reachable via `ESC[3!`.
+
+> **This is the RIPscrip language level, NOT the application version — do not wire it to
+> `version.json`.** An earlier revision of this project derived it from the app version
+> (`3.1.2` → `RIPSCRIP030002`) and that was **reverted**: it announced a language level with no
+> published spec. `patch_ripscrip.py` asserts the `RIPSCRIP03` prefix and the 14-byte length so
+> this cannot regress. The application's own version literal is a separate string in RIPTEL.EXE
+> (VMA 0x43f330, still stock `"3.1"` — see the Versioning section of TODO.md).
+
+> **Spec-repo correction:** the RIPscrip 3.0 docs
+> (`1.0-introduction.md:49`, `1.1-protocol-and-command-hierarchy.md:238`) present
+> `RIPSCRIP03000` (13 bytes) as "the reply RIPtel's own FAQ documents", contrasted with SyncTERM's
+> 14-byte `RIPSCRIP030001`. The canonical binary answers **`RIPSCRIP030001`** — SyncTERM matches
+> RIPtel exactly, and the 13-byte form is a RIPTEL.HLP documentation error, not a second reply.
+> The `ESC[3!` CR-terminated variant appears undocumented as well.
 
 ## "Engine sees the real window instead of the stage" — the GetClientRect audit
 

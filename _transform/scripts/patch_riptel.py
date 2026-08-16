@@ -17,11 +17,27 @@ Usage:  patch_riptel.py <in RIPTEL.EXE> <out RIPTEL.EXE>
 """
 import sys, shutil, struct, os
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import buildversion
+
+# The application version this EXE reports is the stock literal "3.1" @VMA 0x43f330 (file
+# 0x3cb30), in the About/identity string cluster ("TeleGrafix Communications, Inc.",
+# "RIPtel Visual Telnet", "3.1", "Win32"). Five code sites load it: 0x408d8d plus the four
+# About format-string branches 0x40a123 / 0x40a13c / 0x40a160 / 0x40a179.
+# It is DELIBERATELY LEFT ALONE for now -- see the "hard-coded 3.1" item in TODO.md. The
+# slot is 3 bytes + 1 NUL, so any replacement must be <= 3 chars in place.
+# Only the RIPscrip language reply (in Ripscrip.dll) is currently driven by version.json.
+APP_VERSION_VA = 0x43f330
+
 def build(src, dst):
+    print("[patch_riptel] version.json %s (app version literal @0x%x left at stock \"3.1\")"
+          % (buildversion.load()['version'], APP_VERSION_VA))
     shutil.copyfile(src, dst)
     d = bytearray(open(dst, 'rb').read())
     T = lambda v: v - 0x401000 + 0x400        # .text VMA -> file
     D = lambda v: v - 0x43a000 + 0x37800      # .data VMA -> file
+    assert bytes(d[D(APP_VERSION_VA):D(APP_VERSION_VA)+4]) == b'3.1\x00', \
+        "app version literal moved -- update APP_VERSION_VA and the TODO note"
 
     def patch(off, old, new, label):
         assert bytes(d[off:off+len(old)]) == bytes(old), \

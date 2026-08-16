@@ -7,8 +7,9 @@
 ; entirely per-user: no elevation, no HKLM, no system-directory files.
 ;
 ; BUILD (not compiled in this repo — no NSIS toolchain here):
-;     python3 _transform/scripts/stage.py            # populates temp/staged/
-;     makensis -DVERSION=3.1.0 _transform/installer/riptel.nsi
+;     ./run/stage                             # populates temp/staged/ AND writes version.nsh
+;     makensis _transform/installer/riptel.nsi
+; The version comes from <repo>/version.json — edit that, not this file.
 ; Output: temp/RIPtel-<VERSION>-setup.exe
 ;
 ; See research/install-findings.md for the original installer's manifest, INI layout and
@@ -16,8 +17,17 @@
 
 Unicode true
 
+; VERSION (display string) and VERSIONNUM (numeric x.x.x.x for the version resource) come from
+; the repo's version.json, via the generated version.nsh next to this file. Regenerate it with
+;     python3 _transform/scripts/buildversion.py --nsh
+; (./run/stage does this automatically). Both defines in version.nsh are !ifndef-guarded, so
+; -DVERSION / -DVERSIONNUM on the makensis command line still override.
+!include /NONFATAL "version.nsh"
 !ifndef VERSION
-  !define VERSION "3.1.0"
+  !error "VERSION is not defined: run  ./run/stage  (or pass -DVERSION)"
+!endif
+!ifndef VERSIONNUM
+  !error "VERSIONNUM is not defined: run  ./run/stage  (or pass -DVERSIONNUM)"
 !endif
 !define APPNAME  "RIPtel Visual Telnet"
 !define SHORTNAME "RIPtel"
@@ -31,6 +41,20 @@ InstallDir "$LOCALAPPDATA\Programs\${SHORTNAME}"
 InstallDirRegKey HKCU "Software\${SHORTNAME}" "InstallDir"
 ShowInstDetails show
 SetCompressor /SOLID lzma
+
+; Version resource for the generated setup.exe. Note the original package had NONE — neither
+; RTEL3100.EXE (16-bit NE) nor RIPTEL.EXE/Ripscrip.dll carry a VS_VERSION_INFO resource. The only
+; version the original ever states is the bare string "3.1" (RIPTEL.EXE .data VMA 0x43f330, shown
+; by Help > About as "Version 3.1 ... [Driver v3.0.07]"), echoed by FILE_ID.DIZ, the Wise install
+; title "RIPtel 3.1 Visual Telnet Installation", and the 3100 in the installer's filename.
+VIProductVersion "${VERSIONNUM}"
+VIAddVersionKey /LANG=0 "ProductName"      "${APPNAME}"
+VIAddVersionKey /LANG=0 "ProductVersion"   "${VERSION}"
+VIAddVersionKey /LANG=0 "FileVersion"      "${VERSION}"
+VIAddVersionKey /LANG=0 "FileDescription"  "${APPNAME} ${VERSION} setup"
+VIAddVersionKey /LANG=0 "CompanyName"      "TeleGrafix Communications Inc."
+VIAddVersionKey /LANG=0 "LegalCopyright"   "Copyright (c) 1997 TeleGrafix Communications Inc."
+VIAddVersionKey /LANG=0 "Comments"         "Unofficial patched build. Not affiliated with or endorsed by TeleGrafix. See PATCH.txt."
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"    ; ${GetSize}

@@ -1,5 +1,15 @@
 # riptel-reconstructed
 
+---
+
+# ! WORK IN PROGRESS - DO NOT USE YET !
+
+# ! WORK IN PROGRESS - DO NOT USE YET !
+
+---
+
+Note: this is a work in active progress... not accepting any PRs or issues currently.
+
 Reverse-engineered, modernized build of **RIPtel 3.1 Visual Telnet** (a 1997 RIPscrip
 BBS client) — source-free binary patches to run it on Windows 7+ / high-DPI: registration
 and eval time-bomb removed, windowed/resizable, DPI-aware, supersampled RIP scaling.
@@ -26,7 +36,7 @@ git lfs pull
 | Path                  | What                                                                                                                   |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `_original/`          | **DO NOT TOUCH** — pristine inputs: `files/` (payload the patchers read) + `installer/` (original Wise installer).     |
-| `_transform/scripts/`            | Canonical patchers `patch_riptel.py` / `patch_ripscrip.py` (need `keystone-engine`). Source of truth for every change. |
+| `_transform/scripts/` | Canonical patchers `patch_riptel.py` / `patch_ripscrip.py` (need `keystone-engine`). Source of truth for every change. |
 | `research/`           | Durable RE record: `reverse-engineering.md` (patches, addresses, build+test) and `install-findings.md`.                |
 | `PATCH.md`            | End-user changelog (plain language).                                                                                   |
 | `TODO.md` / `DONE.md` | Open / completed tasks.                                                                                                |

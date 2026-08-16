@@ -5,3 +5,9 @@ temp/
 *.temp
 WORKING.md
 DONE.md
+
+# generated from version.json by _transform/scripts/buildversion.py --nsh
+_transform/installer/version.nsh
+
+__pycache__/
+*.pyc

@@ -613,9 +613,17 @@ Results:
    DLL loads app-local, §7.2.1).
 2. **Not blocked / not expired** — main window opens directly; no registration wall, no expiry nag.
 3. **Registered to "RIPtel User"** — confirmed in the About box (§11.4).
-4. **Full RIP stack works** — connected to `vert.synchro.net:23`, negotiated `TERM: 80x24 CP437 /
-   RIP`, and rendered RIPscrip graphics (the "VERTRAUEN" login art) through the app-local
-   `Ripscrip.dll` + fonts, over `WSOCK32`.
+4. **Full RIP stack works** — connected to `vert.synchro.net:23` and rendered RIPscrip graphics
+   (the "VERTRAUEN" login art) through the app-local `Ripscrip.dll` + fonts, over `WSOCK32`.
+   Negotiated **`TERM: 80x25 CP437 / RIP`**, and Synchronet also shows the client location banner
+   (`ADDR … [Using RIPtel Telnet Client!]`).
+
+   > Re-verified 2026-08-15 after the terminal work. This originally read `TERM: 80x24` — that was
+   > correct for the build at the time, and both halves of the change above are visible proof of
+   > later fixes: **80x25** is the `rows[]` table + telnet NAWS, and the **location banner** is the
+   > stock SEND-LOCATION truncation fix actually reaching a real host (before it, everything the
+   > client sent after the truncated subnegotiation was swallowed). See
+   > `research/reverse-engineering.md` → Telnet negotiation.
 
 ### 11.6 Windowed launch — centered 1280×960, resizable
 

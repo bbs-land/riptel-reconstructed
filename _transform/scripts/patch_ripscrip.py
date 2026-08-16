@@ -14,11 +14,26 @@ Patches:
 
 Requires keystone-engine.  Usage: patch_ripscrip.py <in> <out>
 """
-import sys, shutil, struct
+import sys, os, shutil, struct
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import buildversion
 
 STAGE_W, STAGE_H = 1280, 960
 
+# RIPscrip version reply, .data @0x100803b0: "RIPSCRIP" + MMmmrr.
+#
+# This is the RIPscrip **language level**, NOT the application version -- do not wire it to
+# version.json. Stock 03.00.01 declares "RIPscrip 3.0, revision 1"; we ship 03.00.02, still
+# RIPscrip 3.0 but one revision up, purely so a host can tell this patched client from a stock
+# one. The language level itself is unchanged, so anything a stock RIPtel understands, this
+# understands. Bump the last two digits again if a future patch needs to be distinguishable.
+STOCK_RIPVER = b'RIPSCRIP030001'
+RIPVER       = b'RIPSCRIP030002'
+
 def build(src, dst):
+    print("[patch_ripscrip] build %s, RIPscrip reply %s (language level, not the app version)"
+          % (buildversion.load()['version'], RIPVER.decode()))
     shutil.copyfile(src, dst)
     d = bytearray(open(dst, 'rb').read())
     pe = struct.unpack('<I', d[0x3c:0x40])[0]
@@ -701,6 +716,25 @@ def build(src, dst):
         patch(T(site), bytes([0x66, 0xC7, 0x45, 0xFE, 0x18, 0x00]),
               bytes([0x66, 0xC7, 0x45, 0xFE, 0x19, 0x00]),
               "DECSTBM default bottom 24->25 @0x%x" % site)
+
+    # M: RIPscrip version reply -> RIPVER (see the constant at the top of this file; it is the
+    #    RIPscrip language level, deliberately NOT the application version).
+    #    One literal at .data 0x100803b0 serves BOTH consumers, so they can never disagree:
+    #      - the ESC[! auto-sense reply. 0x10035627 sends the string bare (14 B); the ESC[3!
+    #        variant (0x10035658) runs it through the "%s%c" @0x100803a8 with CR and the send
+    #        helper adds the LF, so that one goes out as "...\r\n" (16 B). Both verified live.
+    #      - the $RIPVER$ text variable (getter @0x1004b6d1; writes are rejected).
+    #    It sits in the terminal-identification cluster, right before the ESC[?6;128;1c device
+    #    attributes replies -- 14 bytes plus a 2-byte NUL pad, so 15 chars is the in-place
+    #    ceiling.
+    #    NO CR/LF is appended: bare 14 bytes is what both RIPterm and SyncTERM send, and hosts
+    #    time out in ~1-1.5 s waiting for it. The CR/LF-terminated form is already reachable on
+    #    demand via ESC[3!, so baking one in here would only double it up on that path.
+    assert len(RIPVER) == len(STOCK_RIPVER) == 14, "reply must stay 14 bytes"
+    assert RIPVER[:10] == b'RIPSCRIP03', \
+        "hosts identify RIP 3.x clients by the RIPSCRIP03 prefix; do not change the language level"
+    patch(T(0x100803b0), STOCK_RIPVER + b'\x00\x00', RIPVER + b'\x00\x00',
+          "RIPscrip reply %s->%s" % (STOCK_RIPVER.decode(), RIPVER.decode()))
 
     open(dst, 'wb').write(d)
     print("done ->", dst)

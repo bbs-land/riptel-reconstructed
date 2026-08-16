@@ -6,22 +6,30 @@ temp/ is .gitignore'd, so THIS SCRIPT is the durable definition of the deliverab
 temp/staged/ is a build output and may be deleted and regenerated at any time.
 
 Steps:
+  0. read version.json and regenerate _transform/installer/version.nsh
   1. wipe temp/staged/ and copy _original/files/ into it byte-exact
   2. run the two patchers (RIPTEL.EXE, Ripscrip.dll) from _original/files/ into it
-  3. LF -> CRLF the human-readable text files, and add license.txt / license.old.txt
+  3. LF -> CRLF the human-readable text files
   4. blank the demo phone book (riptel.pho)
-  5. print the manifest + MD5s
+  5. copy PATCH.md -> PATCH.txt, then apply the overlay trees (both/ then inner/)
+  6. print the manifest + MD5s
 
 Byte-exactness rules (see .gitattributes): binaries and DOS-era app data (.rip/.fn/.ini
-templates/.bmp/.hlp/...) are copied verbatim; only the files listed in CRLF_FILES are
-rewritten, and only their line endings change.
+templates/.bmp/.hlp/...) are copied verbatim; only the files listed in CRLF_FILES and the
+TEXT_EXT files inside the overlays are rewritten, and only their line endings change.
+
+Overlays (step 5) are how you add or replace deliverable files without editing a script:
+drop them into _transform/both/ (ships beside the installer AND inside <INSTALLDIR>) or
+_transform/inner/ (only inside <INSTALLDIR>). Subdirectories are preserved and inner/ wins.
 
 Usage:  stage.py [--out DIR]        (default: <repo>/temp/staged)
-Needs the same keystone-engine venv as the patchers.
+Needs the same keystone-engine venv as the patchers -- `run/stage` sorts that out for you.
 """
 import os, sys, shutil, hashlib, subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import buildversion
 REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
 SRC = os.path.join(REPO, '_original', 'files')
 BOTH = os.path.join(REPO, '_transform', 'both')
@@ -31,12 +39,26 @@ BOTH = os.path.join(REPO, '_transform', 'both')
 # but readme/license are what a user opens in Notepad.)
 CRLF_FILES = ['readme.txt', 'RIPTEL.INI', 'RIPSCRIP.INI']
 
-# Extra text files copied in from _transform/both/ (also LF -> CRLF).
-EXTRA_TEXT = {
-    'license.txt': os.path.join(BOTH, 'license.txt'),               # ISC + rights notice
-    'license.old.txt': os.path.join(BOTH, 'license.original.txt'),  # the stock TeleGrafix EULA
-    'PATCH.txt': os.path.join(REPO, 'PATCH.md'),                    # end-user changelog
-}
+# Overlay trees, applied IN ORDER over the patched payload; later wins. Each is copied
+# verbatim (recursively, preserving subdirectories) except that text files are LF -> CRLF.
+#   _transform/both/  — ships BOTH beside the installer and inside <INSTALLDIR>
+#   _transform/inner/ — ships only inside <INSTALLDIR>
+# Drop a file into either to add or replace anything in the deliverable without touching a
+# script; `inner/` overrides `both/`, and both override the patched _original/ payload.
+#
+# _transform/outer/ is the third sibling and is DELIBERATELY NOT STAGED. Those files ship only
+# beside the installer and are never installed, so adding it to OVERLAYS would be a bug.
+# The distribution zip (still TODO) = generated installer + both/ + outer/; inner/ reaches the
+# user only inside the installer payload.
+OVERLAYS = [os.path.join(BOTH), os.path.join(REPO, '_transform', 'inner')]
+
+# Copied in by hand because it is generated elsewhere in the repo, not a static overlay file.
+# Applied before the overlays, so an inner/PATCH.txt would still win.
+GENERATED_TEXT = {'PATCH.txt': os.path.join(REPO, 'PATCH.md')}   # end-user changelog
+
+# Extensions treated as Windows text in the overlays (LF -> CRLF). Everything else is
+# byte-exact, so binaries can be dropped into the overlay trees safely.
+TEXT_EXT = {'.txt', '.md', '.ini', '.nfo', '.diz', '.bat', '.cmd'}
 
 # riptel.pho: keep the 150-byte "RIPterm Dialing Directory File" header and zero the entry
 # count at offset 0x26, dropping the dead 1997 BBS entries.
@@ -52,6 +74,46 @@ def crlf(data):
     return data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
 
 
+def copy_text_or_binary(src, dst):
+    """Copy one file, converting line endings only if it looks like Windows text.
+    Returns (bytes_written, converted)."""
+    data = open(src, 'rb').read()
+    conv = os.path.splitext(src)[1].lower() in TEXT_EXT
+    if conv:
+        data = crlf(data)
+    d = os.path.dirname(dst)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    open(dst, 'wb').write(data)
+    return len(data), conv
+
+
+def apply_overlay(src_root, out, label):
+    """Copy src_root recursively over out, overwriting. Reports each file and whether it
+    replaced something already staged, so an accidental shadow is never silent."""
+    if not os.path.isdir(src_root):
+        print("[stage] overlay %s: %s does not exist, skipped"
+              % (label, os.path.relpath(src_root, REPO)))
+        return 0
+    n = 0
+    for root, _, files in os.walk(src_root):
+        for name in sorted(files):
+            if name in SKIP:
+                continue
+            src = os.path.join(root, name)
+            rel = os.path.relpath(src, src_root)
+            dst = os.path.join(out, rel)
+            existed = os.path.exists(dst)
+            size, conv = copy_text_or_binary(src, dst)
+            print("[stage] overlay %-5s %-18s %6d B%s%s"
+                  % (label, rel, size, "  CRLF" if conv else "",
+                     "  (REPLACES staged file)" if existed else ""))
+            n += 1
+    if not n:
+        print("[stage] overlay %s: empty" % label)
+    return n
+
+
 def md5(p):
     h = hashlib.md5()
     with open(p, 'rb') as f:
@@ -64,6 +126,12 @@ def main():
     out = os.path.join(REPO, 'temp', 'staged')
     if '--out' in sys.argv:
         out = os.path.abspath(sys.argv[sys.argv.index('--out') + 1])
+
+    # 0. version.json -> the NSIS include the installer reads (the patchers import
+    #    buildversion directly, so they need nothing here)
+    v = buildversion.load()
+    print("[stage] version %s (%s)" % (v['version'], buildversion.version_number(v)))
+    print("[stage] wrote %s" % os.path.relpath(buildversion.write_nsh(), REPO))
 
     # 1. clean copy of the pristine tree
     if os.path.exists(out):
@@ -85,10 +153,6 @@ def main():
         data = crlf(open(p, 'rb').read())        # read fully BEFORE opening for write
         open(p, 'wb').write(data)
         print("[stage] CRLF %s (%d B)" % (name, len(data)))
-    for name, src in EXTRA_TEXT.items():
-        data = crlf(open(src, 'rb').read())
-        open(os.path.join(out, name), 'wb').write(data)
-        print("[stage] CRLF %s (%d B, from %s)" % (name, len(data), os.path.relpath(src, REPO)))
 
     # 4. blank the demo phone book
     p = os.path.join(out, 'riptel.pho')
@@ -97,7 +161,15 @@ def main():
     open(p, 'wb').write(bytes(d))
     print("[stage] cleared riptel.pho (%d B header, entry count 0)" % len(d))
 
-    # 5. manifest
+    # 5. generated text, then the overlay trees -- both/ first, inner/ last, later wins.
+    #    Anything after this point can be replaced by dropping a file into _transform/inner/.
+    for name, src in GENERATED_TEXT.items():
+        size, _ = copy_text_or_binary(src, os.path.join(out, name))
+        print("[stage] CRLF %s (%d B, from %s)" % (name, size, os.path.relpath(src, REPO)))
+    for path in OVERLAYS:
+        apply_overlay(path, out, os.path.basename(path.rstrip(os.sep)))
+
+    # 6. manifest
     print("\n[stage] MD5:")
     for name in ('RIPTEL.EXE', 'Ripscrip.dll', 'Ctl3d32.dll'):
         print("  %-14s %s" % (name, md5(os.path.join(out, name))))

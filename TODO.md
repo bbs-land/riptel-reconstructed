@@ -4,9 +4,10 @@ Open tasks. GFM checkboxes — check when complete, then move the entry to `DONE
 Completed work is in `DONE.md`; RE/patch detail is in `research/reverse-engineering.md`;
 the canonical patches are `_transform/scripts/patch_riptel.py` + `_transform/scripts/patch_ripscrip.py`.
 
-Current build: **RIPTEL.EXE** md5 `e26c37d1` + **Ripscrip.dll** md5 `cf37eea5`, built by the
+Current build: **RIPTEL.EXE** md5 `e26c37d1` + **Ripscrip.dll** md5 `a84357ef`, built by the
 patcher scripts from `_original/files/`. `temp/staged/` is produced by
-`_transform/scripts/stage.py` and is current (smoke-tested in a clean prefix).
+`./run/stage` and is current. The **installer** version comes from `version.json`;
+nothing inside the binaries does (see Versioning).
 
 ## Bugs
 
@@ -14,7 +15,10 @@ patcher scripts from `_original/files/`. `temp/staged/` is produced by
       of the hot-field checklist is now verified headlessly — `.BMH` press-highlight, click firing the
       host command, and `1M` hover (highlight + status line) all behave correctly maximized. The OS
       cursor can't be captured by `import`, so its scaled size is the one item left to eyeball.
-- [ ] Launch shows black background ~1 frame (self-corrects). Optional: force a repaint after the init 4:3 snap.
+- [ ] Launch shows black background ~1 frame (self-corrects). **Pre-existing — the stock build did
+      this too**, so it is not a regression from the windowed-launch/scaling work and is low
+      priority. Optional: force a repaint after the init 4:3 snap. Deliberately NOT mentioned in
+      the shipped readme.
 - [ ] Re-check the remaining unhooked `GetClientRect` sites in Ripscrip.dll for the same
       "engine sees the real window instead of the 1280×960 stage" class of bug that produced the
       full-screen status-line defect. Ten sites total; 0x10033ad8 (display) and 0x100410fb (font
@@ -28,6 +32,44 @@ patcher scripts from `_original/files/`. `temp/staged/` is produced by
 ## Features
 
 - [ ] Optional: explicit soft-blur pass on the upscale intermediate (currently HALFTONE downscale is the only blur).
+
+## Versioning
+
+`version.json` at the repo root is the single source of truth. `_transform/scripts/buildversion.py`
+reads it and derives everything else; `run/stage` regenerates `_transform/installer/version.nsh`
+(gitignored) from it on every build.
+
+Already wired: the **installer** `VERSION` / `VERSIONNUM`. That is currently the only consumer.
+
+**Explicitly NOT wired to `version.json`** — the **RIPscrip version reply**
+(`RIPSCRIP030002`, the `RIPVER` constant in `patch_ripscrip.py`). That field is the RIPscrip
+_language level_, not the application version; it stays at RIPscrip **3.0** with the revision
+digits bumped 01→02 only so a host can distinguish this patched client from a stock one. An
+earlier iteration derived it from the app version (`3.1.2` → `RIPSCRIP030102`) and was reverted;
+`patch_ripscrip.py` now asserts the `RIPSCRIP03` prefix and the 14-byte length to stop it
+recurring. Bump the trailing digits by hand if a future patch needs to be distinguishable.
+
+(The RIPscrip spec-doc update for `RIPSCRIP030002` is **blocked on public release** — it is the
+last item in this file.)
+
+- [ ] **Review the hard-coded `"3.1"` application-version references — leave as-is for now.**
+      They are deliberately untouched; the task is to _catalogue_ them, confirm each one really
+      means the **application** version (as opposed to the RIPscrip language level or the driver
+      version, which are separate numbers), and then decide **one at a time** whether it should be
+      patched from `version.json` or left stock.
+      Known site: the literal `"3.1"` in RIPTEL.EXE `.data` @VMA **0x43f330** (file 0x3cb30), in
+      the identity cluster `"TeleGrafix Communications, Inc."` / `"RIPtel Visual Telnet"` /
+      `"3.1"` / `"Win32"`. **Five** code sites load it: `0x408d8d`, plus the four About
+      format-string branches `0x40a123` / `0x40a13c` / `0x40a160` / `0x40a179` (the
+      registered/unregistered × with/without-Origin variants at 0x447d0c…0x447d9c). The About
+      line reads `Version %s (registered) ... [Driver v%s]`, so the _same_ literal feeds every
+      variant. `patch_riptel.py` asserts the bytes are still `3.1\0` so this can't drift silently.
+      Constraint if it is ever patched: the slot is **3 bytes + 1 NUL**, so an in-place value must
+      be ≤3 characters — `"3.1"` fits, `"3.1.2"` does not and would need the string relocated into
+      the `.patch` section with all five pointers repointed.
+      Also confirm what feeds the `[Driver v%s]` half (About shows `3.0.07`, but the only version
+      literals in Ripscrip.dll are `3.00.04` and `1.0.4`, so it is computed somewhere) and whether
+      `$TERMINFO(…)` exposes any of these.
 
 ## About dialog ("About RIPtel Visual Telnet")
 
@@ -86,15 +128,23 @@ has to deal with it separately (there is nothing in the template to scale).
       optional desktop shortcut, `telnet://` URL handler under HKCU, Add/Remove Programs entry,
       and an uninstaller. **It has never been compiled or run** — no NSIS toolchain in this
       environment (`makensis` absent; `nsis` is available via `apt` but that needs sudo). To
-      finish: install NSIS, `makensis -DVERSION=3.1.0 _transform/installer/riptel.nsi`, then
+      finish: install NSIS, `makensis _transform/installer/riptel.nsi`, then
       test install/launch/uninstall in a clean Wine prefix (`freshprefix.sh` shows the shape).
       Unverified specifics to check on first build: the `${WordReplace}` INI-seeding loop,
       whether `winhlp32.exe` is present on the target (Windows 7+ ships it only as an optional
       download — may need a fallback), and that `File /r` picks up the empty `Files\` dir.
+- [ ] **Build the distribution zip** — probably `run/dist`, alongside `run/stage`. Contents: 1. the generated installer (`temp/RIPtel-<VERSION>-setup.exe`) 2. `_transform/both/*` — license.txt, license.old.txt (these ship **both** here and inside
+      `<INSTALLDIR>`, which is what `both/` means) 3. `_transform/outer/*` — files that ship **only** beside the installer and are never
+      installed (currently empty; readme/FILE_ID.DIZ-style files would go here)
+      Note `_transform/inner/*` is deliberately NOT in the zip — it is install-only, and reaches
+      the user inside the installer payload. Same LF→CRLF rule as staging (see the overlay table
+      in `research/reverse-engineering.md`); the zip should carry CRLF text so it reads correctly
+      when unpacked on Windows. Name it to match `version.json` (e.g. `RIPtel-3.1.2-patched.zip`).
+      Blocked on the installer actually compiling (item above).
 - [ ] Convert `RIPTEL.HLP` → `docs/RIPTEL.html` (standalone: html/head/body; inline image assets
       as `data:` URLs). **This is the only one of the three `.HLP` files that is actually WinHelp**
       (magic 0x00035f3f, 347 KB, internal files `|SYSTEM |TOPIC |FONT |CTXOMAP |KWBTREE |KWDATA
-    |KWMAP |TTLBTREE`). Needs a real WinHelp reader: B+tree directory → `|TOPIC` (LZ77 +
+|KWMAP |TTLBTREE`). Needs a real WinHelp reader: B+tree directory → `|TOPIC` (LZ77 +
       phrase compression) → RTF-ish topic text → `|bm*` bitmaps. No decompiler is installed
       (`helpdeco` absent, `nsis`/`innoextract`-style tooling absent); either add one or write the
       reader. Not started — a half-working converter is worse than none.
@@ -105,3 +155,28 @@ has to deal with it separately (there is nothing in the template to scale).
       and `_transform/scripts/dump_hlpres.py` to read them.
       ⚠ Knock-on: the installer must **not** create a Start-menu shortcut for `RIPSCRIP.HLP` —
       WinHelp/`hh.exe` cannot open it. Only `RIPTEL.HLP` is a real help file.
+
+---
+
+## After public release (do these LAST)
+
+Gated on the patched build actually being published — `RIPSCRIP030002` should not be documented
+as a value "in the wild" before it is.
+
+- [ ] **Update the RIPscrip spec docs** (separate repo: `bbs-land/remote-imaging-protocol`, local
+      checkout `~/src/github.com/bbs-land/remote-imaging-protocol/version/3.0/ripscrip/`) for the
+      auto-sense reply / `$RIPVER$` string. Three things to land: 1. **`RIPSCRIP030001` is the last official RIPtel value**, and **`RIPSCRIP030002` is this
+      patched build** — i.e. `…0002` becomes the newest value in the wild. Worth stating that
+      the revision digits identify the _implementation_, not a language-level change: both are
+      RIPscrip 3.0 and understand the same commands. 2. **Correction to the current text.** `1.0-introduction.md:49` and
+      `1.1-protocol-and-command-hierarchy.md:238` present `RIPSCRIP03000` (13 bytes) as "the
+      reply RIPtel's own FAQ documents", contrasted against SyncTERM's 14-byte
+      `RIPSCRIP030001`. The canonical binary answers **`RIPSCRIP030001`** — SyncTERM matches
+      RIPtel exactly, and the 13-byte form is a RIPTEL.HLP documentation error, not a second
+      real reply. The "match on the `RIPSCRIP03` prefix" advice at
+      `1.1-protocol-and-command-hierarchy.md:241` still stands (and matters more now). 3. **The parameterized query variants**, currently undocumented there: `ESC[!` / `ESC[0!` →
+      bare 14 bytes, `ESC[1!` / `ESC[2!` → no reply, `ESC[3!` → the same string with `\r\n`
+      appended (16 bytes), `ESC[4!`+ → no reply. Verified against the canonical binary; see the
+      RIPscrip version reply section of `research/reverse-engineering.md` for the addresses and
+      the test-harness reply-lag trap.
+- [ ] **Make repository public** - Make the `bbs-land/riptel-reconstructed` project public.
