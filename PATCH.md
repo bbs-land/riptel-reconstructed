@@ -11,7 +11,7 @@ original binaries.
 | File | Original MD5 | Patched MD5 | What changed |
 |------|--------------|-------------|--------------|
 | `RIPTEL.EXE`   | `3e343f33…` | `e26c37d1…` | registration, time-bomb, windowed launch, nag, dialogs, license text, telnet fixes |
-| `Ripscrip.dll` | `bade8b1f…` | `a84357ef…` | supersampled scaling, cursor scaling, 80×25 text, font-scale + edge fixes |
+| `Ripscrip.dll` | `bade8b1f…` | `6a853409…` | supersampled scaling, cursor scaling, 80×25 text, font-scale + edge fixes |
 | `Ctl3d32.dll`  | (v2.31)     | `656243be…` | loads from the app folder instead of the Windows system dir |
 
 `RIPTEL.INI` / `RIPSCRIP.INI` and `riptel.pho` are shipped pre-seeded (see below);
@@ -59,6 +59,9 @@ they are data files, not code patches.
   because the app erases it by stamping back a fixed-size saved copy, the leftovers piled up and
   smeared into the screen. It now scales with everything else.
 - **No more thin white line along the top and left of the picture.**
+- **The blue gradient background is back.** On any modern display the program mis-detected the
+  colour depth and fell back to the plain flat-blue background meant for old 16-colour machines.
+  It now correctly shows the dithered gradient the demo screens were designed with.
 - **Text cursor scales with the window.** The blinking cursor tracks both position and
   size as the window is resized (including different RIP font/region sizes).
 - **DPI-aware.** The app now declares itself DPI-aware, so the RIP display fills the window

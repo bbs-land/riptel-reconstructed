@@ -18,6 +18,13 @@ client) with no source, so it: runs on Windows 7+ per-user, is registered as
 "RIPtel User", has no eval time-bomb, launches windowed/centered/resizable, is
 DPI-aware, and **scales its RIP graphics cleanly to any window size** (supersampled).
 
+Companion documents in `./rip-startup/`:
+- [`rip-startup/demos.md`](rip-startup/demos.md) — proof that **no RIP scene is compiled into either
+  binary**; the EXE holds one 10-byte `$>menu.fn$` string and plays everything from `ICONS\`.
+- [`rip-startup/startup.md`](rip-startup/startup.md) — how `ICONS\MENU.*` chains together, the
+  LAB/CMD/MSG variable system, geometry, the fragile status-line save/restore, the `0xA8` ©
+  encoding oddity, and a checklist for changing the home screen.
+
 - Original (unpatched-but-relocatable) payload: `../_original/files/` (**NEVER edit — see CLAUDE.md**)
 - Original installer: `../_original/installer/` (**NEVER edit**)
 - Deliverable: `../temp/staged/`
@@ -125,6 +132,7 @@ inventory and the gotchas. Rebuild as needed.
 | `tnrows.py` / `tnpos.py` | row-count / cursor-addressing probes |
 | `tnrip.py` / `tnmode.py` | row counts across RIP reset phases / per text mode. **Prefer `tnmode.py`** — it implements the wire framing correctly |
 | `tnripver.py <port>` | probes `ESC[!` / `ESC[<n>!` and dumps the raw RIPscrip version reply |
+| `tncolors.py <port>` | probes `$COLORS$` and `<<IF>>` branches via RIP_QUERY mode 0; found the 32-bit overflow |
 
 Traps, each of which cost real time:
 
@@ -134,6 +142,10 @@ Traps, each of which cost real time:
   probe *n+1*'s read window, so the first probe after connect looks dropped. Drain across probes
   and shift by one, or send one probe per connection. A fixed read window per probe makes a
   perfectly consistent mapping look scrambled.
+- ⚠ **A modal error dialog blocks the engine and looks like silence.** `<<IF "literal"<"x">>`
+  (literal on the left) raises *"Invalid variable name in IF pre-processor expression"* and every
+  probe after it returns nothing. If replies stop dead mid-run, look at the screen before blaming
+  timing — I misread exactly this as reply lag.
 - ⚠ **Wire framing** for RIP scenes silently no-ops commands when wrong — see the framing rules in
   Terminal text geometry below.
 - **House rule (maintainer's request): never leave a connected BBS window open.** Kill the app as
@@ -238,7 +250,21 @@ glyph pitch distinguishes them (~16 px vs ~32 px).
 ### Wire framing for RIP test scenes
 
 Getting this wrong silently no-ops commands and produces false negatives:
-- open a RIP line only after a newline **or an ANSI CSI reset**;
+
+> **Easiest fix: use the SOH introducer and the framing problem goes away.** `\x01|` (SOH,
+> Ctrl-A) and `\x02|` (STX) **replace the `!`** and are accepted **anywhere in the stream** —
+> not just at line start (`1.1-protocol-and-command-hierarchy.md:90`, ripper.c:18196-18197).
+> They exist so BBSes can start a sequence mid-line while users, whose control characters get
+> stripped, cannot. For a test harness that means no CRLF framing, no CSI reset, and no
+> dependence on whether the previous scene terminated cleanly. The shipped corpus uses this as
+> a scene-start convention: **111 of 116 files open their first command line with SOH + `|`**,
+> then switch to `!|`; in `ICONS/`, 76 files begin `\x01|!` and 4 begin `\x01|*`.
+> The rules below apply to the `!|` introducer, which is what the existing harnesses use.
+
+- open a RIP line only at the **beginning of a line**. Precisely (spec 1.1 "Introducers"): the
+  previously emitted byte must be NUL, CR, LF or VT, **or the text cursor must already be at
+  column 1** — an ANSI clear/home sequence works only because it leaves the cursor there, so it
+  is the cursor position that matters, not the "reset";
 - close each scene with `|#|#|#` (RIP_NO_MORE ×3, per spec, for noise immunity) then **CRLF**
   before any plain ANSI/text;
 - send each scene as its own write, with a pause;
@@ -355,6 +381,28 @@ Stubs & redirects:
 - `caret_reset` — transparent CreateCaret thunk: zero G_CARETW then jmp real CreateCaret, so a WM_SETFOCUS recreate while resized re-scales next SetCaretPos. Redirect the 4 CreateCaret sites 0x100043ca/0x10007ac7/0x10007fe4/0x10008384 (`ff154c660910`).
 - `killfocus_hook` — on WM_KILLFOCUS clear the stuck rollover hint: point hover hit-test 0x10004035 at off-field coords (clears every field's highlight+hint) then destroy the caret. Redirect the WM_KILLFOCUS dispatch je @0x10004457 (RIP_ProcessEvent case).
 - `my_loadcursor` — LoadCursorA wrapper: for SYSTEM cursors (hInst==0) size to track the canvas scale (size = 32·dw/1280 = dw/40 from the 4:3 dest, clamp [8,256]) via LoadImageA (resolved through GetProcAddress@0x100965ac / GetModuleHandleA@0x1009659c / LoadLibraryA@0x100965f8), cached by (idc,size); app cursors pass through. Redirect the 6 standard LoadCursorA sites 0x10006523,0x10034549,0x10034558,0x100345d3,0x1003460f,0x1003467a (`ff1580660910`). Client-arrow set fn: 0x10034635 (via WM_SETCURSOR case 0x100045bd).
+
+## `$COLORS$` 32-bit overflow (Ripscrip.dll) — patch N
+
+Handler `0x100180ff`: `GetDeviceCaps(PLANES) * GetDeviceCaps(BITSPIXEL)` -> index 0..32 into a jump
+table at **`0x10018278`**; each case loads a pre-baked decimal string equal to 2^bits. Index 32
+(every modern display) returns **`"4294967296"`** = 2^32.
+
+`<<IF>>` parses operands as **32-bit integers**, so 2^32 wraps to 0 — verified live: `$COLORS$`
+compares equal to both `"4294967296"` and `"0"`, and is `<"1"`. Therefore
+`<<IF $COLORS$<"256">>` is true and all 15 corpus scenes take the low-colour branch
+(`BLUEBACK.FN` flat blue instead of the `BLUEFADE.FN` gradient).
+
+**Patch:** repoint jump-table slot 32 (`0x100182f8`) from the index-32 case `0x1001825c` to the
+index-24 case `0x10018224`, so 32-bpp reports `16777216`. Data-only, one DWORD. Also the truthful
+value (32-bpp = 24 colour bits + 8 alpha) and inside signed 32-bit. Verified after patching:
+`$COLORS$` -> `16777216`, conditional -> HIGH -> `BLUEFADE.FN`.
+
+⚠ `<<IF>>` needs a **variable** on the left. A literal (`<<IF "65536"<"256">>`) raises the modal
+*"Invalid variable name in IF pre-processor expression"* (`.data` `0x82010`) and **blocks the
+engine** until dismissed — it looks like the script silently stopped.
+
+Full write-up + probe transcripts: [`rip-startup/startup.md`](rip-startup/startup.md) §8.
 
 ## RIPscrip version reply / `$RIPVER$` (Ripscrip.dll `.data`)
 

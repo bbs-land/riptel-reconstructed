@@ -164,11 +164,42 @@ def build(src, dst):
         mov  [ebp-24], ebx
         mov  dword ptr [ebp-20], 0
     havedest:
+        mov  eax, [ebp-20]
+        add  eax, [ebp-28]
+        mov  [ebp-36], eax
+        mov  eax, [ebp-24]
+        add  eax, [ebp-32]
+        mov  [ebp-40], eax
         push 0x42
         push dword ptr [ebp-4]
-        push dword ptr [ebp-8]
+        push dword ptr [ebp-20]
         push 0
         push 0
+        push dword ptr [ebp+8]
+        call dword ptr [0x100963ec]
+        mov  eax, [ebp-8]
+        sub  eax, [ebp-36]
+        push 0x42
+        push dword ptr [ebp-4]
+        push eax
+        push 0
+        push dword ptr [ebp-36]
+        push dword ptr [ebp+8]
+        call dword ptr [0x100963ec]
+        push 0x42
+        push dword ptr [ebp-24]
+        push dword ptr [ebp-28]
+        push 0
+        push dword ptr [ebp-20]
+        push dword ptr [ebp+8]
+        call dword ptr [0x100963ec]
+        mov  eax, [ebp-4]
+        sub  eax, [ebp-40]
+        push 0x42
+        push eax
+        push dword ptr [ebp-28]
+        push dword ptr [ebp-40]
+        push dword ptr [ebp-20]
         push dword ptr [ebp+8]
         call dword ptr [0x100963ec]
         push 0x00cc0020
@@ -215,21 +246,28 @@ def build(src, dst):
         push dword ptr [0x%x]
         call dword ptr [0x10096458]
     haveinter:
+        mov  dword ptr [ebp-44], %d
+        mov  dword ptr [ebp-48], %d
+        cmp  dword ptr [ebp-28], %d
+        jle  havemult
+        mov  dword ptr [ebp-44], %d
+        mov  dword ptr [ebp-48], %d
+    havemult:
         push 0x00cc0020
         push %d
         push %d
         push 0
         push 0
         push dword ptr [ebp+0x1c]
-        push %d
-        push %d
+        push dword ptr [ebp-48]
+        push dword ptr [ebp-44]
         push 0
         push 0
         push dword ptr [0x%x]
         call dword ptr [0x10096488]
         push 0x00cc0020
-        push %d
-        push %d
+        push dword ptr [ebp-48]
+        push dword ptr [ebp-44]
         push 0
         push 0
         push dword ptr [0x%x]
@@ -261,8 +299,9 @@ def build(src, dst):
         ret  36
     """ % (G_RESIZING, G_HWND, STAGE_H, STAGE_W, STAGE_W,
            G_INTERDC, G_INTERDC, TH, TW, G_INTERBMP, G_INTERDC, G_INTERDC,
-           STAGE_H, STAGE_W, TH, TW, G_INTERDC,
-           TH, TW, G_INTERDC,
+           STAGE_W*2, STAGE_H*2, STAGE_W*2, TW, TH,
+           STAGE_H, STAGE_W, G_INTERDC,
+           G_INTERDC,
            STAGE_H, STAGE_W)
     b = bytes(ks.asm(present_hook, HOOK_B)[0])
     INVAL_VA = align(HOOK_B + len(b), 4)
@@ -735,6 +774,48 @@ def build(src, dst):
         "hosts identify RIP 3.x clients by the RIPSCRIP03 prefix; do not change the language level"
     patch(T(0x100803b0), STOCK_RIPVER + b'\x00\x00', RIPVER + b'\x00\x00',
           "RIPscrip reply %s->%s" % (STOCK_RIPVER.decode(), RIPVER.decode()))
+
+    # N: $COLORS$ at 32-bit colour depth -> report 16777216 instead of 4294967296.
+    #    The handler (0x100180ff) computes GetDeviceCaps(PLANES) * GetDeviceCaps(BITSPIXEL) and
+    #    uses it as an index 0..32 into a jump table @0x10018278; each case loads a pre-baked
+    #    decimal string equal to 2^bits ("2","4",...,"16777216","2147483648","4294967296").
+    #    On any modern 32-bpp display the index is 32, so $COLORS$ returns "4294967296" = 2^32.
+    #    RIPscrip's <<IF>> parses operands as 32-bit integers, so 2^32 WRAPS TO 0 -- verified
+    #    live: with $COLORS$ = "4294967296", both `$COLORS$="4294967296"` and `$COLORS$="0"`
+    #    evaluate TRUE, and `$COLORS$<"1"` is TRUE. Hence `<<IF $COLORS$<"256">>` is true and
+    #    every shipped scene takes the LOW-COLOUR branch: flat BLUEBACK.FN instead of the
+    #    dithered BLUEFADE.FN gradient. All 15 corpus files use that one identical comparison.
+    #    Fix: CLAMP -- never report more than 16777216. Every table slot above bits==24, plus
+    #    the >32 default arm, is repointed at the bits==24 case. 16777216 is also the truthful
+    #    answer for real hardware: 32-bpp is 24 bits of colour plus 8 of alpha/padding, so there
+    #    really are only 2^24 distinct colours, and no display shows more.
+    #
+    #    Which slots were actually broken (a signed 32-bit parse is the limit, 2^31 = 2147483648):
+    #        bits <= 30  values <= 2^30, parse fine, compare correctly  -- 24 bpp is NOT affected
+    #        bits == 31  "2147483648" = INT_MAX+1, overflows to negative -> reads < 256
+    #        bits == 32  "4294967296" wraps to 0                        -> reads < 256
+    #        bits >  32  default arm returns "0"                        -> reads < 256
+    #    Only 31/32/default misbehave, and only 32 occurs in practice; the rest are clamped for
+    #    uniformity so the whole overflow class is gone rather than merely the reachable case.
+    #    Wrapping (not saturating) is established: "4294967296" tested EQUAL to "0", whereas a
+    #    strtol-style parse would have clamped to 2147483647.
+    #
+    #    Data-only: DWORDs in the jump table plus one instruction operand for the default arm.
+    #    The now-unused "2147483648"/"4294967296" strings are left in place.
+    COLORS_TBL = 0x10018278
+    CASE_24BIT = 0x10018224                      # loads "16777216"
+    STOCK_CASES = {                              # index -> stock case address
+        25: 0x1001822b, 26: 0x10018232, 27: 0x10018239, 28: 0x10018240,
+        29: 0x10018247, 30: 0x1001824e, 31: 0x10018255, 32: 0x1001825c,
+    }
+    for idx, stock in sorted(STOCK_CASES.items()):
+        patch(T(COLORS_TBL) + 4*idx, stock.to_bytes(4, 'little'),
+              CASE_24BIT.to_bytes(4, 'little'), "$COLORS$ clamp bits=%d -> 16777216" % idx)
+    #    ...and the "PLANES*BITSPIXEL > 32" default arm @0x10018148, which loads the "0" string
+    #    (0x10079714). Rewrite just its imm32 operand to the "16777216" string; the bits==0 case
+    #    at 0x10018152 loads the same pointer and is deliberately left reporting "0".
+    patch(T(0x10018148 + 1), (0x10079714).to_bytes(4, 'little'),
+          (0x1007cfec).to_bytes(4, 'little'), "$COLORS$ clamp >32bpp default -> 16777216")
 
     open(dst, 'wb').write(d)
     print("done ->", dst)

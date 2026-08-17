@@ -4,7 +4,7 @@ Open tasks. GFM checkboxes — check when complete, then move the entry to `DONE
 Completed work is in `DONE.md`; RE/patch detail is in `research/reverse-engineering.md`;
 the canonical patches are `_transform/scripts/patch_riptel.py` + `_transform/scripts/patch_ripscrip.py`.
 
-Current build: **RIPTEL.EXE** md5 `e26c37d1` + **Ripscrip.dll** md5 `a84357ef`, built by the
+Current build: **RIPTEL.EXE** md5 `e26c37d1` + **Ripscrip.dll** md5 `6a853409`, built by the
 patcher scripts from `_original/files/`. `temp/staged/` is produced by
 `./run/stage` and is current. The **installer** version comes from `version.json`;
 nothing inside the binaries does (see Versioning).
@@ -15,10 +15,12 @@ nothing inside the binaries does (see Versioning).
       of the hot-field checklist is now verified headlessly — `.BMH` press-highlight, click firing the
       host command, and `1M` hover (highlight + status line) all behave correctly maximized. The OS
       cursor can't be captured by `import`, so its scaled size is the one item left to eyeball.
-- [ ] Launch shows black background ~1 frame (self-corrects). **Pre-existing — the stock build did
-      this too**, so it is not a regression from the windowed-launch/scaling work and is low
-      priority. Optional: force a repaint after the init 4:3 snap. Deliberately NOT mentioned in
-      the shipped readme.
+- [ ] Launch shows black background ~1 frame (self-corrects). **Explained, and content-driven:**
+      `MENU.FN` runs `$RESET$` (clears to black) and nothing repaints until `BLUEFADE.FN` finishes
+      — see `research/rip-startup/startup.md` §1. Pre-existing (stock does it too), not a
+      regression from the windowed-launch/scaling work, and now slightly *more* visible since the
+      `$COLORS$` fix means the slower 3,448 B gradient runs instead of the 151 B flat fill. Low
+      priority; optional fix is a repaint after the init 4:3 snap. Deliberately NOT in the readme.
 - [ ] Re-check the remaining unhooked `GetClientRect` sites in Ripscrip.dll for the same
       "engine sees the real window instead of the 1280×960 stage" class of bug that produced the
       full-screen status-line defect. Ten sites total; 0x10033ad8 (display) and 0x100410fb (font
@@ -179,4 +181,42 @@ as a value "in the wild" before it is.
       appended (16 bytes), `ESC[4!`+ → no reply. Verified against the canonical binary; see the
       RIPscrip version reply section of `research/reverse-engineering.md` for the addresses and
       the test-harness reply-lag trap.
+- [ ] **Update the spec on `<<IF>>` comparison semantics — now resolved, no longer a hypothesis.**
+      `5.2-templates-and-conditionals.md` says lexical-vs-numeric cannot be distinguished from the
+      corpus, because for 16/256/65536 the two agree. It is **numeric with 32-bit truncation**:
+      with `$COLORS$` = `"4294967296"` (2^32) the driver reports it **equal to `"0"`** and `<"1"`,
+      which no lexical comparison could do. Also undocumented there: `<<IF>>` requires a
+      **variable** on the left-hand side — a literal (`<<IF "65536"<"256">>`) raises the modal
+      *"Invalid variable name in IF pre-processor expression"* and blocks the engine. And
+      `$COLORS$` genuinely returns 2^32 on 32-bpp hardware, which overflows that comparison — the
+      shipped `<<IF $COLORS$<"256">>` background test is broken on every modern display as a
+      result. Full evidence + probe transcripts: `research/rip-startup/startup.md` §8.
+      (Not release-blocked, unlike the `RIPSCRIP030002` item — this one is a plain spec
+      correction and could land any time.)
+- [ ] **Update/clarify the spec on palette behaviour — the 3.0 driver differs from 1.54.**
+      Not release-blocked. Full evidence, probe transcripts and re-runnable harnesses:
+      `research/color-palettes.md` (+ `research/assets/`). Points to land:
+      1. **`1.54/2.0-colors-and-attributes.md`, RIP_SET_PALETTE** claims a palette change makes
+         *"any colors on the screen … instantly switch to the new color set"* and that *"you may
+         obtain color cycling effects by using this command"*. **Neither is true of the 3.0
+         driver.** The palette is consumed when a primitive is rasterised; the canvas then holds
+         resolved RGB. Verified: forcing a full repaint (maximise *and* restore, both scales
+         re-presented) changes nothing — only re-issuing the drawing commands does.
+         **Palette-cycling animation does not work at all.** The 1.54 text describes EGA hardware
+         behaviour that a Windows DIB implementation cannot reproduce.
+      2. **Bitmaps are wholly independent of the RIP palette.** They carry their own colour table
+         and never consult it — unaffected by a palette change, by a repaint, or by reloading with
+         a different palette in force. Verified index-by-index (16/16 → 0/16 against a native-bar
+         control) with `TESTEGA.BMP`, whose palette is exactly the default RIP 16. Worth an
+         explicit note because every shipped `ICONS/*.BMP` uses the EGA 16 at 0-15 in the engine's
+         default order, so an image *looking* right proves nothing.
+      3. **One table, not two.** `!|Q`/`!|a` (the "16-colour Desktop Palette") and `!|D`/`!|d`
+         (the 256-entry Drawing Palette) write the same structure — the 16-colour set is entries
+         0-15. A 3.x `!|D` on 0-15 recolours 1.54-style content and vice versa.
+      4. **Default 256 layout:** EGA 16 at **0-15** (not at the end), greyscale ramp from 16, then
+         an RGB colour cube — the classic VGA arrangement.
+      5. **`!|*` restores the default palette; `M08` does not reset it.** The 1.54 spec says
+         RIP_RESET_WINDOWS restores the default 16-colour palette; it restores the whole 256 too.
+      6. All of the above reproduced on **100% stock binaries**, so it is engine behaviour and not
+         an artefact of this project's patches.
 - [ ] **Make repository public** - Make the `bbs-land/riptel-reconstructed` project public.
