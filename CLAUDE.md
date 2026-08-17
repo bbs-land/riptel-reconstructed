@@ -74,6 +74,13 @@ Enter takes the default button, which is *Register*.
 Never `pkill -f RIPTEL.EXE` — the `-f` matches the agent harness's own command line and
 kills the session shell. Use `wineserver -k` with `WINEPREFIX` set.
 
+**Alt+Enter (full screen) does nothing while a modal is up** — the license dialog on first launch
+in a fresh prefix, and the "connecting" modal on every connect. Wait for both to clear before
+sending it, or the keystroke is swallowed and the window silently stays its original size.
+Alt+Enter is handled on WM_SYSKEYDOWN and just calls
+`ShowWindow(SW_MAXIMIZE/SW_RESTORE)`, so an EWMH `_NET_WM_STATE_MAXIMIZED_HORZ|VERT` client
+message to the root window is an equivalent, modal-proof way to drive it from a test harness.
+
 Never leave a connected BBS window open — kill the app as soon as a test finishes.
 
 Research assets that get copied into the test prefix (e.g. test bitmaps into `ICONS/`)

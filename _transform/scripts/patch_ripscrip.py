@@ -68,6 +68,16 @@ def build(src, dst):
     G_INTERDC = SECT_VA + 0x800
     G_INTERBMP = SECT_VA + 0x804
     G_HWND = SECT_VA + 0x808
+    # paint_now (stub P) runs before the later global block, so its symbols are defined here too;
+    # the values are repeated below with their full commentary.
+    G_DIRTY = SECT_VA + 0x82c
+    G_TICK = SECT_VA + 0x860
+    G_UPDWIN = SECT_VA + 0x864
+    G_LASTPAINT = SECT_VA + 0x868
+    K32_STR = SECT_VA + 0x870
+    GTC_STR = SECT_VA + 0x880
+    UPD_STR = SECT_VA + 0x890
+    FRAME_MS = 12
     TW, TH = STAGE_W*3, STAGE_H*3   # nearest-triple intermediate size for upscale supersampling
 
     # ---- stub A: GetClientRect hook -> force display RECT to 0,0,STAGE_W,STAGE_H,
@@ -86,8 +96,86 @@ def build(src, dst):
         ret  8
     """ % (G_HWND, STAGE_W, STAGE_H)
     a = bytes(ks.asm(gcr_hook, SECT_VA)[0])
-    HOOK_B = align(SECT_VA + len(a), 4)
-    pad = b'\x90' * (HOOK_B - (SECT_VA + len(a)))
+    PAINT_VA = align(SECT_VA + len(a), 4)
+    pad_p = b'\x90' * (PAINT_VA - (SECT_VA + len(a)))
+
+    # ---- stub P: paint_now -- throttled SYNCHRONOUS present ----------------------------------
+    #   Called from inval_hook/invp_hook, i.e. wherever the engine used to blit the canvas to the
+    #   window itself. If at least FRAME_MS has passed since the last present: InvalidateRect +
+    #   **UpdateWindow**, which paints immediately. Otherwise just raise G_DIRTY and return, and
+    #   RIPTEL.EXE's WM_TIMER flushes it later.
+    #
+    #   UpdateWindow (not just InvalidateRect) is the whole point. Stock RIPtel painted
+    #   SYNCHRONOUSLY -- the engine blitted canvas->window inside each draw step -- and the
+    #   corpus paces animation with `$D(1)$` (1/60 s), which per spec "stops everything": it
+    #   BLOCKS THE MESSAGE LOOP. Deferring paints to a WM_TIMER therefore cannot work during a
+    #   paced animation: no message pump runs, so no timer fires, and the whole wipe renders as a
+    #   frozen screen followed by one jump (measured: 2 distinct frames across 5.34 s).
+    #   Painting synchronously restores stock behaviour while keeping the throttle that stops one
+    #   present per draw op (which is what made a 332-step wipe cost ~13 s at full screen).
+    #   GetTickCount/UpdateWindow are not in the DLL's imports, so both are resolved once through
+    #   GetModuleHandleA@0x1009659c / GetProcAddress@0x100965ac. Any failure degrades to
+    #   flag-only, i.e. the previous behaviour, never to a crash.
+    paint_now = """
+        push ebp
+        mov  ebp, esp
+        push esi
+        mov  eax, [0x%x]
+        test eax, eax
+        jnz  pn_havetick
+        push %d
+        call dword ptr [0x1009659c]
+        test eax, eax
+        jz   pn_dirty
+        push %d
+        push eax
+        call dword ptr [0x100965ac]
+        test eax, eax
+        jz   pn_dirty
+        mov  [0x%x], eax
+    pn_havetick:
+        mov  eax, [0x%x]
+        test eax, eax
+        jnz  pn_haveupd
+        push %d
+        call dword ptr [0x1009659c]
+        test eax, eax
+        jz   pn_dirty
+        push %d
+        push eax
+        call dword ptr [0x100965ac]
+        test eax, eax
+        jz   pn_dirty
+        mov  [0x%x], eax
+    pn_haveupd:
+        call dword ptr [0x%x]
+        sub  eax, [0x%x]
+        cmp  eax, %d
+        jb   pn_dirty
+        mov  dword ptr [0x%x], 0
+        push 0
+        push 0
+        push dword ptr [0x%x]
+        call dword ptr [0x1009665c]
+        push dword ptr [0x%x]
+        call dword ptr [0x%x]
+        call dword ptr [0x%x]
+        mov  [0x%x], eax
+        jmp  pn_ret
+    pn_dirty:
+        mov  dword ptr [0x%x], 1
+    pn_ret:
+        pop  esi
+        mov  esp, ebp
+        pop  ebp
+        ret
+    """ % (G_TICK, K32_STR, GTC_STR, G_TICK,
+           G_UPDWIN, SECT_VA + 0x830, UPD_STR, G_UPDWIN,   # +0x830 == U32_STR
+           G_TICK, G_LASTPAINT, FRAME_MS, G_DIRTY,
+           G_HWND, G_HWND, G_UPDWIN, G_TICK, G_LASTPAINT, G_DIRTY)
+    p = bytes(ks.asm(paint_now, PAINT_VA)[0])
+    HOOK_B = align(PAINT_VA + len(p), 4)
+    pad = b'\x90' * (HOOK_B - (PAINT_VA + len(p)))
 
     # globals (interDC, interBmp, hwnd) live at a fixed offset in the section, past the code
     G_INTERDC = SECT_VA + 0x800
@@ -101,7 +189,49 @@ def build(src, dst):
     #   patch_riptel.py — keep SECT_VA == 0x100a1000 (asserted below).
     G_RESIZING = SECT_VA + 0x814
     assert G_RESIZING == 0x100a1814, "G_RESIZING moved; update RIPTEL.EXE wndproc_hook to match"
+    # G_DIRTY @+0x82c: raised by inval_hook/invp_hook, consumed by RIPTEL.EXE's 33 ms WM_TIMER.
+    # Also an absolute-address contract with patch_riptel.py.
+    G_DIRTY = SECT_VA + 0x82c
+    assert G_DIRTY == 0x100a182c, "G_DIRTY moved; update RIPTEL.EXE wndproc_hook to match"
+    # Frame pacing (paint_now): resolved-once function pointers + the last-paint timestamp.
+    G_TICK = SECT_VA + 0x860        # GetTickCount
+    G_UPDWIN = SECT_VA + 0x864      # UpdateWindow
+    G_LASTPAINT = SECT_VA + 0x868
+    K32_STR = SECT_VA + 0x870       # "kernel32.dll\0"
+    GTC_STR = SECT_VA + 0x880       # "GetTickCount\0"
+    UPD_STR = SECT_VA + 0x890       # "UpdateWindow\0"
+    # Synchronous presents are the EXPENSIVE path (a full canvas->window StretchBlt each time),
+    # so the DLL throttles them to ~30 fps. RIPTEL.EXE's WM_TIMER stays at 16 ms and flushes
+    # G_DIRTY whenever the message pump IS running, so interactive repaints still land at ~60 fps;
+    # this ceiling only bounds the in-engine synchronous path used while $D() blocks the pump.
+    #   G_LASTPAINT is stamped AFTER UpdateWindow returns, not before. Stamping it before means
+    #   that whenever a present takes longer than the interval the next call instantly qualifies
+    #   again -- the throttle fails open exactly when painting is slow, and the engine repaints
+    #   per draw op (observed as text appearing "a character at a time"). Measuring from the END
+    #   of the previous paint bounds the paint DUTY CYCLE instead of its start-to-start rate.
+    FRAME_MS = 12                   # min gap BETWEEN synchronous presents (~80 fps ceiling)
     TW, TH = STAGE_W*3, STAGE_H*3   # nearest-triple intermediate size for upscale supersampling
+
+    # SUPERSAMPLE=False (the default) presents the 1280x960 canvas straight to the window with one
+    # HALFTONE StretchBlt, skipping the nearest-2x/3x intermediate entirely. The intermediate is up
+    # to 3840x2880 = 11 Mpx of extra pixel traffic on EVERY repaint, and it buys very little: at a
+    # typical full-screen 4:3 dest the upscale is only ~1.45x (1280 -> ~1857), which is the ratio
+    # supersampling helps least at.
+    #
+    # Measured (3440x1393 full screen, dest 1857x1393, 5x ICONS/MENU.FN render, median of the time
+    # from last scene byte to first stable frame):
+    #     supersampled  4.296 s        direct  3.468 s        -0.828 s, 19.3% faster
+    # Note that only the 2x intermediate was active there (3x engages above 2560 dest width), and
+    # that this is whole-render time — parse + draw + present — so the present-only saving is a
+    # much larger fraction than 19%. On a 4K/5K display the 3x path would engage and the gap widens.
+    #
+    # Flip to True to restore supersampling if upscale quality is ever reported as a problem on a
+    # very large display; the intermediate-DC setup code stays in the stub either way (it simply
+    # becomes unreachable when False). Below 1280 dest width the two are identical — the `direct`
+    # branch already handled downscale/1:1.
+    SUPERSAMPLE = False
+    upscale_branch = ("        cmp  dword ptr [ebp-28], %d\n        jle  direct\n" % STAGE_W
+                      if SUPERSAMPLE else "        jmp  direct\n")
 
     # ---- stub B: present -> 4:3-letterboxed StretchBlt, nearest-3x supersample on upscale ----
     # esi = RIP instance at the call site; hwnd=[esi+0x66]; hdcDest=arg1(+8), hdcSrc=arg6(+0x1c)
@@ -226,9 +356,7 @@ def build(src, dst):
         push 4
         push dword ptr [ebp+8]
         call dword ptr [0x10096458]
-        cmp  dword ptr [ebp-28], %d
-        jle  direct
-        mov  eax, [0x%x]
+%s        mov  eax, [0x%x]
         test eax, eax
         jnz  haveinter
         push dword ptr [ebp+8]
@@ -297,7 +425,7 @@ def build(src, dst):
         mov  esp, ebp
         pop  ebp
         ret  36
-    """ % (G_RESIZING, G_HWND, STAGE_H, STAGE_W, STAGE_W,
+    """ % (G_RESIZING, G_HWND, STAGE_H, STAGE_W, upscale_branch,
            G_INTERDC, G_INTERDC, TH, TW, G_INTERBMP, G_INTERDC, G_INTERDC,
            STAGE_W*2, STAGE_H*2, STAGE_W*2, TW, TH,
            STAGE_H, STAGE_W, G_INTERDC,
@@ -309,13 +437,19 @@ def build(src, dst):
 
     # ---- stub C: InvalidateRect -> force whole-window (NULL rect) so partial engine
     #      invalidations (in 1280x960 coords) don't land mis-scaled in the window ----
+    # Frame throttling: these hooks no longer invalidate directly, they just raise G_DIRTY.
+    # RIPTEL.EXE owns a 33 ms WM_TIMER that turns a raised flag into ONE InvalidateRect, so the
+    # window repaints at ~30 fps instead of once per engine draw op.
+    #   Why this matters: Windows would normally coalesce many InvalidateRect calls into a single
+    #   WM_PAINT, but Ripscrip.dll pumps the queue itself between draw steps (PeekMessageA x2 /
+    #   DispatchMessageA x1), so that coalescing never gets a chance and every step forces a full
+    #   scaled present. A 332-step wipe therefore costs 332 full-screen StretchBlts.
+    #   The flag is polled, so the last frame is never lost -- it just lands on the next tick.
+    #   G_DIRTY's absolute address is a HARD contract with patch_riptel.py, like G_RESIZING.
     inval_hook = """
-        push dword ptr [esp+12]
-        push 0
-        push dword ptr [esp+12]
-        call dword ptr [0x1009665c]
+        call 0x%x
         ret  12
-    """
+    """ % PAINT_VA
     c = bytes(ks.asm(inval_hook, INVAL_VA)[0])
     INVP_VA = align(INVAL_VA + len(c), 4)
     pad3 = b'\x90' * (INVP_VA - (INVAL_VA + len(c)))
@@ -323,12 +457,9 @@ def build(src, dst):
     # ---- stub D: incremental canvas->window blit -> invalidate whole window instead,
     #      so live/incremental content is presented (scaled) by the WM_PAINT StretchBlt hook ----
     invp_hook = """
-        push 0
-        push 0
-        push dword ptr [0x%x]
-        call dword ptr [0x1009665c]
+        call 0x%x
         ret  36
-    """ % G_HWND
+    """ % PAINT_VA
     e = bytes(ks.asm(invp_hook, INVP_VA)[0])
     XOC_VA = align(INVP_VA + len(e), 4)
     pad4 = b'\x90' * (XOC_VA - (INVP_VA + len(e)))
@@ -627,11 +758,14 @@ def build(src, dst):
            G_LOADIMAGE, G_CUR_HANDLE, G_CUR_IDC, G_CUR_INST, G_CUR_SIZE)
     k = bytes(ks.asm(my_loadcursor, LC_VA)[0])
 
-    body = a + pad + b + pad2 + c + pad3 + e + pad4 + f + pad5 + g + pad6 + h + pad7 + j + pad8 + k
+    body = a + pad_p + p + pad + b + pad2 + c + pad3 + e + pad4 + f + pad5 + g + pad6 + h + pad7 + j + pad8 + k
     assert (LC_VA - SECT_VA) + len(k) <= 0x800, "code overflows into globals"
     blob = body + b'\x00' * (0x830 - len(body))
     blob += b'user32.dll\x00';  blob += b'\x00' * (0x840 - len(blob))
-    blob += b'LoadImageA\x00';  blob += b'\x00' * (0x860 - len(blob))
+    blob += b'LoadImageA\x00';   blob += b'\x00' * (0x870 - len(blob))
+    blob += b'kernel32.dll\x00'; blob += b'\x00' * (0x880 - len(blob))
+    blob += b'GetTickCount\x00'; blob += b'\x00' * (0x890 - len(blob))
+    blob += b'UpdateWindow\x00'; blob += b'\x00' * (0x8a0 - len(blob))
 
     # append the section
     new_rawoff = align(len(d), FILE_ALIGN)
@@ -657,6 +791,8 @@ def build(src, dst):
     #    button rollover status line renders huge and clipped to the canvas edges -- the
     #    "full-screen-only garbled rollover status line". Pinning this rect to the stage makes
     #    both bases agree at every window size; the present's StretchBlt does the scaling.
+    #    NOT hooked: 0x10027aef (the animation scratch-surface builder). Tried and measured — it
+    #    does NOT fix the "resize during a transition corrupts the canvas" bug; see TODO.
     for site, what in ((0x10033ad8, "display"), (0x100410fb, "font-sizer")):
         rel = (SECT_VA - (site + 5)) & 0xffffffff
         patch(T(site), bytes([0xFF,0x15,0x44,0x66,0x09,0x10]),

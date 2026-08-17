@@ -10,12 +10,13 @@ original binaries.
 
 | File | Original MD5 | Patched MD5 | What changed |
 |------|--------------|-------------|--------------|
-| `RIPTEL.EXE`   | `3e343f33…` | `582a6d82…` | registration, time-bomb, windowed launch, nag, dialogs, license text, telnet fixes, mouse-pointer size |
-| `Ripscrip.dll` | `bade8b1f…` | `4a1529c1…` | supersampled scaling, mouse-pointer size, 80×25 text, font-scale + edge fixes |
+| `RIPTEL.EXE`   | `3e343f33…` | `10002430…` | registration, time-bomb, windowed launch, nag, dialogs, license text, telnet fixes, mouse-pointer size |
+| `Ripscrip.dll` | `bade8b1f…` | `9348d0ca…` | smooth scaling, mouse-pointer size, frame pacing, 80×25 text, font-scale + edge fixes |
 | `Ctl3d32.dll`  | (v2.31)     | `656243be…` | loads from the app folder instead of the Windows system dir |
 
 `RIPTEL.INI` / `RIPSCRIP.INI` and `riptel.pho` are shipped pre-seeded (see below);
-they are data files, not code patches.
+they are data files, not code patches. The 25 `ICONS\WIPE*.FN` screen-transition scripts are
+also shipped modified — see "Screen transitions" below; they are content, not code.
 
 ---
 
@@ -45,11 +46,11 @@ they are data files, not code patches.
 - **Launches in a centered, resizable window** instead of full-screen.
 - **True 4:3 client area — no black side bars.** The window auto-sizes so the drawable
   area is exactly 4:3, and resizing keeps that ratio.
-- **Supersampled RIP scaling (the big one).** The RIP engine renders into a fixed
-  1280×960 canvas which is then smoothly scaled to whatever size the window is:
+- **Smooth RIP scaling (the big one).** The RIP engine renders into a fixed
+  1280×960 picture which is then smoothly scaled to whatever size the window is:
   - Making the window **smaller** downscales with halftone smoothing (crisp).
-  - Making it **larger** renders through a 3× intermediate (3840×2880) then downscales,
-    which tames the blocky "checkerboard" upscaling.
+  - Making it **larger** scales up with the same smoothing, instead of the blocky
+    "checkerboard" enlargement you would otherwise get.
   - Mouse clicks are remapped so RIP buttons stay clickable at any window size.
   - **Requires reasonably modern hardware (~2012 or newer).** The persistent large
     canvas plus a scaled blit on every repaint is more work than the 1997 original;
@@ -75,7 +76,25 @@ they are data files, not code patches.
   render at the readable, scaled size. (No effect at 100% / 96 DPI.)
 - **Smooth resize.** Resizing shows a quiet outline while dragging and snaps to the scaled
   image on release, instead of repainting on every frame.
-- **High-resolution performance nag suppressed** ("Video Configuration Suggestion").
+- **Drawing performance — screens appear many times faster.** The program put the whole screen
+  back on display after *every single* drawing command. On a 1997 display that was cheap; on a
+  modern one, where the picture is being scaled up to a large window, it meant a busy screen
+  could take many seconds to finish and animations crawled. Drawing is now collected and shown
+  up to 80 times a second instead, so complex screens appear many times faster and look exactly
+  the same. (This is also why the menu transition effects needed explicit timing — see
+  "Screen transitions" below.)
+- **The original's "Video Configuration Suggestion" warning is suppressed** — it appeared on any
+  high-resolution display and had no bearing on this build.
+
+## Screen transitions
+
+- **The wipe/slide effects between menus now run at a sensible, consistent speed.** These
+  effects never had any timing of their own — on the original hardware they were slow simply
+  because redrawing was slow, so once drawing got faster (above) they finished instantly and you
+  could not see them at all. They are now explicitly timed using the protocol's own delay
+  command: roughly **half a second** for the simple ones (including the effect used when
+  returning to the main menu) up to **1.5 seconds** for the most elaborate, scaled in between by
+  how much each effect actually draws. The effects themselves are unchanged — only their pacing.
 
 ## Terminal
 

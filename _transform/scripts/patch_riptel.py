@@ -197,6 +197,15 @@ def build(src, dst):
     # Window-proc subclass:
     #   WM_ENTERSIZEMOVE -> set the DLL's G_RESIZING flag (0x100a1814) so the engine SKIPS its
     #                       expensive scaled present during the interactive drag (outline only)
+    #   WM_CREATE        -> start a 12 ms timer (id 0x52495054 'RIPT') that drives all repainting
+    #   WM_TIMER (ours)  -> if the DLL raised G_DIRTY (0x100a182c), clear it and InvalidateRect once
+    #                       => the window repaints at ~80 fps instead of once per engine draw op.
+#                       (SetTimer granularity is ~15.6 ms, so 16 asks for the practical
+#                       maximum; WM_TIMER never accumulates, so a slow paint simply drops
+#                       ticks and the rate degrades gracefully -- no adaptive logic needed.)
+    #                       The DLL's inval/invp hooks now only raise the flag; see patch_ripscrip.py.
+    #                       Polled, so the final frame is never dropped -- it lands on the next tick.
+    #                       Timers with any other id fall through to the original wndproc untouched.
     #   WM_SIZE          -> while dragging: do nothing (frozen); else snap CLIENT to exact 4:3
     #   WM_EXITSIZEMOVE  -> clear the flag, snap to 4:3, and force ONE clean repaint (snap on release)
     #   mouse            -> remap client coords to the 1280x960 stage (letterbox aware)
@@ -212,6 +221,10 @@ def build(src, dst):
         je   syskey
         cmp  eax, 5
         je   wmsize
+        cmp  eax, 1
+        je   wmcreate
+        cmp  eax, 0x113
+        je   wmtimer
         cmp  eax, 0x200
         jl   toorig
         cmp  eax, 0x209
@@ -259,6 +272,30 @@ def build(src, dst):
         push eax
         call dword ptr [0x45b9ec]
         jmp  0x407345
+
+    wmcreate:
+        push 0
+        push 12
+        push 0x52495054
+        push dword ptr [esp+16]
+        call dword ptr [0x45b964]
+        jmp  0x407345
+
+    wmtimer:
+        mov  eax, [esp+12]
+        cmp  eax, 0x52495054
+        jne  toorig
+        cmp  dword ptr [0x100a182c], 0
+        je   wt_done
+        mov  dword ptr [0x100a182c], 0
+        mov  eax, [esp+4]
+        push 1
+        push 0
+        push eax
+        call dword ptr [0x45b9ec]
+    wt_done:
+        xor  eax, eax
+        ret  16
 
     wmsize:
         cmp  dword ptr [0x100a1814], 0

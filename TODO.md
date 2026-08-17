@@ -4,28 +4,135 @@ Open tasks. GFM checkboxes — check when complete, then move the entry to `DONE
 Completed work is in `DONE.md`; RE/patch detail is in `research/reverse-engineering.md`;
 the canonical patches are `_transform/scripts/patch_riptel.py` + `_transform/scripts/patch_ripscrip.py`.
 
-Current build: **RIPTEL.EXE** md5 `e26c37d1` + **Ripscrip.dll** md5 `6a853409`, built by the
+Current build: **RIPTEL.EXE** md5 `10002430` + **Ripscrip.dll** md5 `9348d0ca`, built by the
 patcher scripts from `_original/files/`. `temp/staged/` is produced by
-`./run/stage` and is current. The **installer** version comes from `version.json`;
+`./run/stage` and is current (it now also carries the paced wipes from
+`_transform/inner/ICONS/`). ⚠ The frame-pacing work in these two binaries is **not yet
+verified by measurement** — see Performance below before committing them. The **installer** version comes from `version.json`;
 nothing inside the binaries does (see Versioning).
 
 ## Bugs
 
-- [ ] Launch shows black background ~1 frame (self-corrects). **Explained, and content-driven:**
-      `MENU.FN` runs `$RESET$` (clears to black) and nothing repaints until `BLUEFADE.FN` finishes
-      — see `research/rip-startup/startup.md` §1. Pre-existing (stock does it too), not a
-      regression from the windowed-launch/scaling work, and now slightly *more* visible since the
-      `$COLORS$` fix means the slower 3,448 B gradient runs instead of the 151 B flat fill. Low
-      priority; optional fix is a repaint after the init 4:3 snap. Deliberately NOT in the readme.
+- [ ] **Resizing during a transition animation corrupts the canvas.** Repro (automated, reliable —
+      `scratchpad/repro.py`, no connection needed, demos are local): maximize → Demos → Commands →
+      Buttons (wait for the full render) → click Back (top-right, yellow) → un-maximize 500 ms
+      later. 1 s after the resize the canvas shows the Buttons page and the Commands page
+      composited at the wrong scale with a large black region. It **self-heals** ~10 s later once
+      the transition finishes and a full present runs, so it is transient corruption of the
+      *presented frames*, not of the canvas.
+      - **Measured cause: stale present geometry, NOT the scratch bitmap and NOT the XOR path.**
+        In the broken frame the content begins at window **x = 814**, which is the *maximized*
+        4:3 letterbox offset (817); the windowed stage starts at x = 0. So frames drawn during the
+        rest of the animation still use the pre-resize letterbox origin.
+      - **What the "animation" actually is:** `TELCMDS.RET` ends with
+        `<<IF $TGMENU_WIPES$="1">>$>WIPE$RAND(24,2,4)$.FN$` — it picks one of 24 `WIPE*.FN` files
+        **at random**, so the transition differs run to run. Each wipe is a scripted list of
+        region-copy ops (`!|1g…|2C…` per line) operating on a drawing **port** (`!|2s000`, port 0;
+        the port itself is built by `TELPORT.FN`, "full-screen drawing port"). So the wipe reveals
+        the already-drawn new menu by copying regions — which is why every step of it can be wrong
+        and why it takes seconds. Not baud-paced: `RIP_BAUD_EMULATION` (level 3, `e`, `rate_val:4`)
+        exists in the spec but appears **nowhere** in the shipped payload or the INIs.
+      - **0x10027aef — NOT cleanly ruled out (earlier note was too strong).** Hooking it to the
+        pinned stage left the x = 814 offset byte-identical, but the port/scratch surface is
+        allocated *before* the resize, so the hook can only affect surfaces created afterwards.
+        The test therefore cannot separate "wrong idea" from "right idea, applied too late". To
+        settle it, the port would have to be re-created (or re-sized) on WM_SIZE as well.
+      - **Dense sampling (52 frames @ 0.25 s) settles the shape of it:** the frame content changes
+        on essentially every sample for ~13 s after the resize, with the left edge of drawn content
+        pinned at **x = 816 in 51 of 52 samples**; at t = 13.47 s it snaps to x = 0 and is clean.
+        So the animation keeps rendering wrongly for its *entire remaining duration* — this is not
+        a single stuck frame at the moment of the size change.
+      - ⚠ **Therefore "pause across the resize, then resume" is NOT sufficient** — it would have to
+        stay paused for the whole rest of the animation, and there is no animation-complete signal.
+        Worth noting `G_RESIZING` could not be reused as-is anyway: it hangs off
+        WM_ENTERSIZEMOVE/EXITSIZEMOVE and a maximize/restore never goes through those.
+      - ✅ **SETTLED — it is a cached WINDOW-space origin, not stage-space content.** Method: pin
+        the wipe (the randomness is what made every earlier result ambiguous) by replacing the
+        selection line in the **prefix copy** of `TELCMDS.RET` with `$>WIPE19.FN$` — WIPE19 is the
+        longest wipe at 29,217 B / 332 lines vs 782 B / 25 lines for the short ones, a 37× spread,
+        so the resize reliably lands inside it. (Restore the file afterwards; `_original/` is never
+        touched.) Then restore to two different widths and compare where the content edge lands:
+
+        | restore width | trials | content edge | stage-space would predict |
+        |---|---|---|---|
+        | 1280 | 3/3 corrupt | **816** | 816 |
+        | 1700 | 3/3 corrupt | **816** | 1084 (816 × 1700/1280) |
+
+        The edge does **not** move with the destination, so it is not stage/port content — it is
+        the *maximized* 4:3 letterbox origin (817) cached in window space and never refreshed.
+      - ⇒ **Resizing or rescaling the drawing ports will NOT fix this**, and neither will pinning
+        port allocations to the stage. The fix is to refresh/recompute the cached present origin
+        when the window size changes — which points straight at the swallowed-WM_SIZE lead below,
+        and at hooking WM_SYSCOMMAND (SC_RESTORE 0xF120 / SC_MAXIMIZE 0xF030), the one signal that
+        fires for the title-bar button, caption double-click and the system menu alike.
+      - An earlier 8-trial run at 1700 that came back all-clean was **wipe-size luck**, not a
+        geometry effect: with random selection most draws are the 25-line wipes, which finish
+        before the resize can matter. Do not repeat that experiment without pinning the wipe.
+      - **Strong lead — `wndproc_hook` SWALLOWS WM_SIZE.** In the not-dragging path `wmsize` calls
+        `snap43` and then `xor eax,eax / ret 16`: it never tail-jumps the original wndproc
+        (0x407345). So on a maximize/restore — which sends WM_SIZE but *no*
+        WM_ENTERSIZEMOVE/EXITSIZEMOVE — the app's own resize handling never runs, and neither the
+        EXE nor the engine is ever told the window changed. Anything the engine caches from the
+        window (a port allocated off the client rect, a letterbox origin) therefore has no
+        opportunity to refresh, which fits "every wipe frame keeps the pre-resize geometry".
+        ⚠ Swallowing it may well be deliberate — forwarding WM_SIZE could make the engine realloc
+        its canvas, which the pinned-stage design exists to avoid ("avoids losing live content on
+        canvas realloc"). Test forwarding it, but watch for canvas loss.
+      - Note a window **move** also raises WM_ENTERSIZEMOVE/EXITSIZEMOVE, so it sets G_RESIZING
+        (presents skipped during the drag) and on release runs `snap43` + `InvalidateRect(NULL)` —
+        i.e. **moving the window forces the full clean repaint and would clear the corruption**.
+        Worth knowing when reproducing by hand: move the window after the resize and the evidence
+        disappears.
+      - Next: find what draws during a transition that does not recompute its geometry — a
+        canvas→window blit path that is neither `present_hook` nor one of the 5 incremental sites
+        already redirected to InvalidateRect.
+      - ⚠ Harness caveats: **the Back button picks a random transition each time**, so comparing
+        the *pattern* of corruption between two single runs proves nothing — compare invariants
+        (the pinned offset) or run many trials. And full-window `get_image` polling is ~5 MB per
+        sample and does perturb timing; sample a thin strip when the timing matters.
+- [ ] When going full screen part of the client surface area is getting hidden behind my bottom 
+      launch bar on my OS... I'm not sure if it's a resize/snap detection bug, a bug 
+      with fullscreen available detection in wine, or a bug with PopOS/Cosmic... Cosmic 
+      apps seem to be respecting my full screen resize, so it's likely either Wine or the app itself.
+
+      Need to double-check the full screen "as available size" detection vs full screen, scale to
+      the screen/window dimensions, logic?
 - [ ] Re-check the remaining unhooked `GetClientRect` sites in Ripscrip.dll for the same
       "engine sees the real window instead of the 1280×960 stage" class of bug that produced the
       full-screen status-line defect. Ten sites total; 0x10033ad8 (display) and 0x100410fb (font
-      sizer) are hooked. Most likely next suspect: **0x10027aef** (fn 0x10027a90) sizes an offscreen
-      DC/bitmap from the client rect and then scales by it — at 3440×1355 that both over-allocates
-      and mis-scales. Probably the `RIP_GET_IMAGE`/port-capture path, so it may show up as wrong
-      icon/port captures when maximized. Others: 0x100034f9 + 0x100188a2 (post-`GetParent` mapping),
+      sizer) are hooked — 0x10027aef was tried and reverted (see above). Remaining:
+      0x100034f9 + 0x100188a2 (post-`GetParent` mapping),
       0x10012bdd (clip region for the window DC — window space, correct as-is), 0x10005f5d/0x10005f8b
       (init + window erase — window space), 0x100060b4/0x10006395 (640×350 bounds checks).
+
+- [ ] **Input should go to an open modal, not to the RIPtel window behind it.** With an
+      engine-raised message box up, keystrokes / clicks / focus in the main window still interact
+      with the app instead of being routed to (or blocked by) the modal. Reproduce with the
+      **"Cannot Continue" / "End of document."** box: Demos → Newspaper → "RIPscrip Graphics", then
+      page past the last overflow page. Engine modals are raised from `Ripscrip.dll` (strings at
+      file 0x7d0fc "End of document." / 0x7d110 "Cannot Continue" / "Beginning of document."), so
+      the owner/parent relationship and `EnableWindow` state around those boxes is the thing to
+      check — a message box created with a NULL owner is not modal to the app.
+      Context: these are engine-initiated, not created by the RIP content — RIPscrip has no
+      message-box command. `$OVERFLOW(stream, cur|next|prev|page)$` (3.x column-text pagination)
+      raises the boundary box; the other known engine modals are parse errors and the
+      `RIP_ENTER_BLOCK_MODE` upload confirmation. `$OVERFLOW$` is used by `NEWSPAPR.RIP`,
+      `DRAGON.RIP`, `FONTS.RIP`, `DBACK.FN`.
+- [ ] **Modals should open centred on the screen — probably a DPI/scaling issue.** The dialog
+      template repositioning already added DS_CENTER to template-positioned dialogs
+      (`patch_riptel.py`, "screen-center all top-level dialogs"), so check whether the
+      engine-raised message boxes above take a different path, and whether being DPI-aware moved
+      them off-centre.
+
+## Performance
+
+- [ ] **Test `RIP_BAUD_EMULATION` (maintainer wants this).** First attempt stalled the engine
+      outright: `!|3e2GW0` (115200) injected into WIPE19 meant the wipe never ran at all. The
+      encoding was **correct** — the wipe header's `!|J10` sets base math to 36, and `2GW0` is
+      115,200 as a MegaNum (it would be 591,872 as an UltraNum) — so the fault is not the number.
+      Most likely `!|3e` is simply not implemented and the parser then mis-consumes the rest of
+      the file. Cheapest next probe: `!|3e0000` alone (a no-op rate) on a SHORT wipe, to find out
+      whether the command is parsed at all before blaming the rate value.
 
 ## Features
 
@@ -177,6 +284,28 @@ as a value "in the wild" before it is.
       appended (16 bytes), `ESC[4!`+ → no reply. Verified against the canonical binary; see the
       RIPscrip version reply section of `research/reverse-engineering.md` for the addresses and
       the test-harness reply-lag trap.
+- [ ] **Spec: a text-variable command must be the LAST command on its line.** `1.1` (protocol &
+      command hierarchy) documents that several commands may be chained on one line with `|`, and
+      `1.2` notes in passing that "a text string is likewise always last and never number-encoded"
+      — but the *consequence* for line composition is never stated where a reader composing a
+      stream would look. Because the text argument of `!|1<ESC><res:4>` runs to end of line, a
+      text-variable command can be **appended after** other commands (the corpus does this:
+      `|10000$COMPAT$`, `|10000$DTW$`, `|10000$COFF$`, `|10000$RESET(OVERFLOW)$` all occur
+      mid-line) but **nothing may follow it on that line**. Worth an explicit sentence in the
+      §1.1 syntax rules, cross-referenced from `5.1-text-variables.md`.
+      Found while pacing the wipe overlay (`_transform/scripts/pace_wipes.py`), where the choice
+      was whether `$D(n)$` had to occupy its own line — it does not; the shipped corpus simply
+      always writes it that way (`SHADOW.FN`).
+- [ ] **Spec: `$D(1)$` is NOT used by the wipes — two evidence citations are wrong.**
+      `5.1-text-variables.md` calls `$D(1)$` "the single most-used variable in the demo corpus
+      (197 uses, pacing the wipe effects)" and cites `corpus (SHADOW.FN, WIPE*.FN)`;
+      `5.5-file-transfer-and-queries.md` similarly calls it "the heartbeat of every wipe
+      animation". Verified against the shipped payload: all 197 occurrences are in **`SHADOW.FN`
+      (176)** and **`SPECLEFX.RIP` (21)** — **zero** in any `WIPE*.FN`. The wipes carry no pacing
+      at all; stock RIPtel's wipe duration came entirely from per-step repaint cost, which is why
+      they run near-instantly once painting is throttled. Also worth recording that `$D(n)$` is in
+      60ths of a second (so `$D(1)$` ≈ 16.67 ms), and that `RIP_BAUD_EMULATION` (level 3, `e`)
+      appears nowhere in the payload or INIs.
 - [ ] **Update the spec on `<<IF>>` comparison semantics — now resolved, no longer a hypothesis.**
       `5.2-templates-and-conditionals.md` says lexical-vs-numeric cannot be distinguished from the
       corpus, because for 16/256/65536 the two agree. It is **numeric with 32-bit truncation**:

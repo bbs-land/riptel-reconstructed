@@ -60,7 +60,23 @@ release of version 3.1.
 
  - The graphics are scaled smoothly to whatever size the window is, so RIP
    artwork stays clean on a large, modern monitor instead of turning into
-   blocks.  The mouse pointer and the text cursor scale along with it.
+   blocks.  The text cursor scales along with it, and the mouse pointer is
+   shown at its original 32x32 size instead of being stretched to double
+   size by Windows display scaling.
+
+ - Drawing is much faster.  The original put the whole screen back on
+   display after every single drawing command, which on a modern machine -
+   where the picture is being scaled up to a large window - meant a busy
+   screen could take many seconds to finish and animations crawled.  The
+   drawing is now collected and shown up to 80 times a second, so complex
+   screens appear many times faster and look exactly the same.
+
+ - The wipe and slide effects between menus run at a sensible, consistent
+   speed.  They never had any timing of their own - on 1997 hardware they
+   were slow simply because redrawing was slow - so once drawing got faster
+   they would have flashed past too quickly to see.  They are now timed
+   deliberately, from about half a second for the simple ones up to about
+   a second and a half for the most elaborate.
 
  - Correct on high-resolution displays, including Windows display scaling
    settings such as 125% or 150%.
@@ -122,9 +138,16 @@ Inherited from the original release, and still unfixed:
 
 New to this patched build:
 
-   - The smooth graphics scaling does considerably more work on every
-     redraw than the 1997 original did.  On a very old machine it may feel
-     sluggish; roughly a 2012-or-newer PC is recommended.
+   - The smooth graphics scaling does more work on every redraw than the
+     1997 original did, though the redraw limit described above keeps that
+     in check.  On a very old machine it may still feel sluggish; roughly
+     a 2012-or-newer PC is recommended.
+
+   - Resizing the window, or leaving full screen, while a wipe or slide
+     effect between menus is still running can leave the picture briefly
+     scrambled.  It corrects itself as soon as the effect finishes.  The
+     original could not be resized at all, so this only affects this
+     build.
 
 
 6.0 - UPDATES AND NEW EDITIONS

@@ -16,7 +16,7 @@ disagree, the script wins — update this doc.
 Reverse-engineer + binary-patch the 1997 RIPtel 3.1 Visual Telnet (a RIPscrip BBS
 client) with no source, so it: runs on Windows 7+ per-user, is registered as
 "RIPtel User", has no eval time-bomb, launches windowed/centered/resizable, is
-DPI-aware, and **scales its RIP graphics cleanly to any window size** (supersampled).
+DPI-aware, and **scales its RIP graphics cleanly to any window size**.
 
 Companion documents in `./rip-startup/`:
 - [`rip-startup/demos.md`](rip-startup/demos.md) — proof that **no RIP scene is compiled into either
@@ -190,8 +190,17 @@ Traps, each of which cost real time:
   to the 4:3 stage.
 - Chose "pin the stage at 1280×960 + StretchBlt present to the window" over "render at window
   size" — keeps crispness, avoids losing live content on canvas realloc.
-- Downscale = HALFTONE (crisp). Upscale = nearest-3× intermediate (3840×2880, ~44 MB) →
-  HALFTONE downscale (supersample). **This makes the app want ~2012+ hardware.**
+- Downscale = HALFTONE (crisp). Upscale = **also a single HALFTONE StretchBlt straight from the
+  1280×960 canvas** (`SUPERSAMPLE = False`, the default). The nearest-2×/3× intermediate
+  (up to 3840×2880, ~44 MB) is still implemented behind that flag but is unreachable by default:
+  it costs up to 11 Mpx of extra traffic *per repaint* and buys little, because a full-screen 4:3
+  dest is only a ~1.45× upscale (1280 → ~1857) — the ratio supersampling helps least at.
+  Measured at 3440×1393 full screen, 5× `ICONS/MENU.FN` render, median send→stable-frame:
+  **supersampled 4.296 s vs direct 3.468 s (−0.828 s, 19.3 % faster)**; only the 2× intermediate
+  was active there (3× engages above 2560 dest width), and that is whole-render time (parse +
+  draw + present), so the present-only share of the saving is much larger. Flip `SUPERSAMPLE` back
+  to True if upscale quality is ever reported as a problem on a 4K/5K display, where the 3× path
+  engages and the gap widens.
 - The engine has 6 canvas→window blit paths (all use the window DC at instance+0x6a): the
   WM_PAINT present + 5 incremental. The present became a StretchBlt; the 5 incremental were
   redirected to InvalidateRect(whole window) so everything presents through the one scaled path.
@@ -240,6 +249,7 @@ Injected `.patch` section @ VMA **0x495000** (RVA 0x95000, chars 0x60000020):
   is nowhere to cache a resolved pointer or a handle; `LR_SHARED` makes the system do both, which also
   avoids leaking a cursor per call. Safe only while the size is a compile-time constant — the shared
   cache is keyed by resource, not size.
+- `wndproc_hook` also handles **WM_CREATE** → `SetTimer(hwnd, 0x52495054 'RIPT', FRAME_MS, NULL)` and **WM_TIMER** → if `G_DIRTY` (0x100a182c) is set, clear it and `InvalidateRect(hwnd,NULL,TRUE)`. This is the deferred half of the DLL's `paint_now` throttle: it flushes whenever the message pump IS running. Timers with any other id fall through untouched.
 - Redirects: CreateWindowExA call @0x409900 → create_stub; lpfnWndProc operand @0x40989f: 0x407345 → hook;
   DO-handler call @0x41e4ba → naws_hook; the 5 LoadCursorA sites (`ff1540b94500`) 0x41503e, 0x4159aa,
   0x416b14 (IDC_WAIT — the hourglass) and 0x420c0b, 0x420c4e (IDC_ARROW → the `SamplerStatus` /
@@ -397,7 +407,7 @@ before the CRLF conversion.) Injection target: overwrite at file 0x3d99c (EULA p
 
 ## Patch reference — Ripscrip.dll  (`_transform/scripts/patch_ripscrip.py`; STAGE_W,STAGE_H=1280,960)
 
-Injected `.patch` section @ VMA **0x100a1000** (RVA 0xa1000, chars 0xE0000020 RWX — globals written). Stub order: `gcr_hook`, `present_hook`, `inval_hook`, `invp_hook`, `xor_on_canvas`(0x100a11f4), `caret_hook`(0x100a122c), `caret_reset`(0x100a1348), `killfocus_hook`, `my_loadcursor`.
+Injected `.patch` section @ VMA **0x100a1000** (RVA 0xa1000, chars 0xE0000020 RWX — globals written). Stub order: `gcr_hook`, `present_hook`, `inval_hook`, `invp_hook`, `xor_on_canvas`(0x100a11f4), `caret_hook`(0x100a122c), `caret_reset`(0x100a1348), `killfocus_hook`, `my_loadcursor`, `paint_now`.
 
 Section globals (offset from section base 0x100a1000):
 - +0x800 interDC, +0x804 interBmp, +0x808 **g_hwnd**, +0x80c caretW, +0x810 caretH,
@@ -409,7 +419,7 @@ Section globals (offset from section base 0x100a1000):
 Stubs & redirects:
 - `gcr_hook` — after GetClientRect at the display-resize site, force display RECT to 0,0,1280,960; capture g_hwnd=[esp+4] early. Redirect GetClientRect@0x10033ad8.
 - `gcr_hook` is ALSO used for the **scalable-font sizer** — redirect @0x100410fb (see below).
-- `present_hook` — compute 4:3 dest in client; **always PatBlt(BLACKNESS) the whole client first** (fixes 1px letterbox white bar); **canvas edge fix-up** (2×1px BitBlt: col1→col0, row1→row0 — a RIP scene's background fill never paints device row/col 0, leaving the raw white DDB showing as a 1px white line at the top/left of the stage); SetStretchBltMode HALFTONE; StretchBlt canvas→dest; if dest>1280 use nearest-3× intermediate 3840×2880 (interDC/interBmp). **Skips entirely (`ret 36`) while G_RESIZING set** (deferred resize). Redirect present BitBlt@0x1000456f.
+- `present_hook` — compute 4:3 dest in client; **always PatBlt(BLACKNESS) the whole client first** (fixes 1px letterbox white bar); **canvas edge fix-up** (2×1px BitBlt: col1→col0, row1→row0 — a RIP scene's background fill never paints device row/col 0, leaving the raw white DDB showing as a 1px white line at the top/left of the stage); SetStretchBltMode HALFTONE; StretchBlt canvas→dest. With `SUPERSAMPLE = True` an upscale (dest>1280) goes via a nearest-2×/3× intermediate (interDC/interBmp, up to 3840×2880) instead; **the default is False**, which emits `jmp direct` in place of the `cmp [ebp-28], 1280 / jle direct` test so the intermediate path is never entered. **Skips entirely (`ret 36`) while G_RESIZING set** (deferred resize). Redirect present BitBlt@0x1000456f.
 - `inval_hook` — InvalidateRect→NULL rect. Redirect @0x1000544d & 0x10005481.
 - `invp_hook` — incremental blit → InvalidateRect(g_hwnd,NULL). Redirect the 5 incremental canvas→window BitBlts @0x100094bf,0x100095b4,0x10013caf,0x100334ca,0x100336e0.
   ✅ **Audited** (2026-08-15) — none is a port↔canvas copy, so the status-line save/restore never
@@ -422,7 +432,18 @@ Stubs & redirects:
 - `caret_hook` — at the sole SetCaretPos site, scale caret position stage→window (4:3 dest) AND rescale caret SIZE (destroy+recreate a solid caret when the scaled cell size changes; native cell = font-table entry `base=[inst+0x12]+2*movsx[[inst+0x46]+0x35]`, charW `[base+0x4c]`, charH `[base+0x56]`). Redirect SetCaretPos@0x10018cd8 (`ff15c8660910`).
 - `caret_reset` — transparent CreateCaret thunk: zero G_CARETW then jmp real CreateCaret, so a WM_SETFOCUS recreate while resized re-scales next SetCaretPos. Redirect the 4 CreateCaret sites 0x100043ca/0x10007ac7/0x10007fe4/0x10008384 (`ff154c660910`).
 - `killfocus_hook` — on WM_KILLFOCUS clear the stuck rollover hint: point hover hit-test 0x10004035 at off-field coords (clears every field's highlight+hint) then destroy the caret. Redirect the WM_KILLFOCUS dispatch je @0x10004457 (RIP_ProcessEvent case).
+- `paint_now` — **frame throttle.** Called by `inval_hook`/`invp_hook` (which no longer invalidate directly). If ≥ `FRAME_MS` has elapsed since the END of the last present: `InvalidateRect(hwnd,NULL,FALSE)` + **`UpdateWindow`** (synchronous), then re-stamp `G_LASTPAINT`; otherwise just raise `G_DIRTY` and let RIPTEL.EXE's `WM_TIMER` flush it. Globals `G_DIRTY` @+0x82c (absolute-address contract with the EXE, like `G_RESIZING`), `G_TICK` @+0x860, `G_UPDWIN` @+0x864, `G_LASTPAINT` @+0x868; strings "kernel32.dll" @+0x870, "GetTickCount" @+0x880, "UpdateWindow" @+0x890 (neither API is imported, both resolved once via GetModuleHandleA@0x1009659c / GetProcAddress@0x100965ac; any failure degrades to flag-only, never to a crash).
+  - **Why it was needed:** the engine repainted once per draw op. Windows would normally coalesce many `InvalidateRect` calls into one `WM_PAINT`, but the DLL **pumps the queue itself** between draw steps (`PeekMessageA` ×2 @IAT 0x100966a8, `DispatchMessageA` ×1 @0x10096694), so coalescing never gets a chance — a 332-step wipe cost ~13 s at full screen, and the main menu ~4.3 s.
+  - ⚠ **Must be SYNCHRONOUS.** The corpus paces animation with `$D(1)$` (1/60 s), which per spec "stops everything" — it **blocks the message loop**. A deferred `WM_TIMER` repaint therefore cannot fire during a paced animation: measured 2 distinct frames across 5.34 s (frozen, then one jump). `UpdateWindow` paints without needing the pump.
+  - ⚠ **Stamp `G_LASTPAINT` AFTER the paint, not before.** Stamping before means a present that outlasts the interval leaves the next call instantly eligible — the throttle fails open exactly when painting is slow, observed as text appearing "a character at a time".
+  - ⚠ **Measuring:** "time until the frame is stable" cannot distinguish *animating* from *frozen then one jump*. Count DISTINCT frames (`scratchpad/wipetime.py`).
 - `my_loadcursor` — LoadCursorA wrapper pinning **every** mouse cursor to `CURSOR_PX` (32) device pixels via LoadImageA (resolved through GetProcAddress@0x100965ac / GetModuleHandleA@0x1009659c), cached by (hInst,name,size). Redirect the 6 LoadCursorA sites 0x10006523,0x10034549,0x10034558,0x100345d3,0x1003460f,0x1003467a (`ff1580660910`). Client-arrow set fn: 0x10034635 (via WM_SETCURSOR case 0x100045bd).
+  - Considered and **rejected** (maintainer's call): remapping RIP's cursors onto the system set
+    (`IDC_ARROW`/`IDC_HAND`) so they would follow the user's Windows theme and cursor-size
+    preference. Only ids 1 and 4/10 have plausible system equivalents — the other ~10 are
+    centre-hotspot (15,15) crosshair/drag shapes with no `IDC_*` counterpart, and the 1997 artwork
+    would be lost. Pinning to 32 px overrides the user's size preference; that is the accepted
+    trade-off, noted in `PATCH.md`.
   - ⚠ **It must NOT skip app cursors (`hInst!=0`) — that was the original bug.** `Ripscrip.dll` ships **14 RT_CURSOR resources of its own** (ids 1–14, all authored 32×32): the RIP arrow (id 1, hotspot 9,3), the hand/pointer used over mouse fields (ids 4/10, hotspot 12,2), and ~10 centre-hotspot (15,15) crosshair/drag shapes. Site **0x100345d3** loads them as `LoadCursorA(hInst, id)` — these are the cursors actually seen over the canvas, so an `hInst!=0` early-out missed the entire visible problem while appearing to work.
   - `LoadCursorA` has **no size argument**: it returns the cursor at `SM_CXCURSOR`, which scales with DPI on Wine *and* Windows (32@96, 64@192), stretching the 32×32 artwork 2× at 192 DPI. `LoadImageA`'s `cx`/`cy` are **absolute device pixels** — asking for 32 gives 32 at any DPI. No DPI arithmetic is needed or wanted, and no Wine-vs-native detection: verified byte-identical cursors (XFixes md5) at both 96 and 192 DPI.
   - `LR_SHARED` (0x8000) is required: the RIP cursor flips arrow↔pointer on every mouse-field crossing, which otherwise leaks a handle per flip. It is safe **only** because every request uses the same fixed size — the shared cache is keyed by resource, not size. Any runtime-varying size must drop `LR_SHARED` and `DestroyCursor` on replace instead.
@@ -609,3 +630,38 @@ Not patched by a script — the fix is **baked into `../_original/files/Ctl3d32.
 1-byte at file offset **0x1674** (`74 3c`→`EB 3c`) defeats the "must be in the Windows system
 directory" self-location check so it loads app-local. Verified in a win7 prefix with no
 ctl3d32 in system32/syswow64.
+
+## Screen transitions (`ICONS/WIPE*.FN`) and their pacing
+
+- **`WIPE.FN` is NOT a wipe** — it is the dispatcher: `$>wipe<<rand(24,2,4)>>.fn$`. The 25 real
+  wipes are `WIPE00`–`WIPE24`. Never inject anything into `WIPE.FN`; a delay there stalls *before*
+  every transition rather than during one.
+- Which transition uses which wipe: **`MENU.RET` / `TELDEMOS.RET` → `WIPE01` (fixed)** — that is
+  the back-to-main-menu effect; menu *entry* (`TELCMDS.FN`, `TELDEMOS.FN`, `TELDRAW.FN`,
+  `TELENGIN.FN`) → `WIPE00` (fixed); `TELCMDS.RET` / `TELDRAW.RET` / `TELENGIN.RET` →
+  `$>WIPE$RAND(24,2,4)$.FN$` (**random per run** — this is why single-run comparisons of transition
+  behaviour prove nothing; pin the file in the test prefix to make a repro deterministic).
+- Sizes span 36×: `WIPE21` 11 drawing steps / 782 B up to `WIPE19`/`WIPE20` 321 steps / 29,217 B.
+  A fixed "every Nth step" therefore preserves that spread; pace to a *duration* instead.
+- **The wipes carry NO pacing of their own.** All 197 `$D(` in the shipped payload are in
+  `SHADOW.FN` (176) and `SPECLEFX.RIP` (21) — **zero** in any `WIPE*.FN`. (The 3.0 spec says
+  otherwise in two places; see the spec-correction items in `TODO.md`.) Their stock duration was
+  therefore entirely per-step repaint cost — ~13 s for `WIPE19` at full screen — which is why they
+  finish near-instantly once frame throttling lands.
+- **`$D(n)$` delays n/60 s** and per spec "stops everything" — it **blocks the message loop**, so
+  any deferred (timer-driven) repaint cannot fire during a paced animation. See `paint_now` above.
+- Drawing lines are exactly `!|2C…` (RIP_COPY_REGION, 2,212 across the set) and `!|1g…` (56).
+  Everything else is header (`!|J10` `!|n2` `!|M08` `!|fZKQO`), comment (`!|!`), port switch
+  (`!|2s000`) or terminator. A tick belongs only after a drawing line.
+- A text-variable command (`!|1<ESC><res:4>$…$`) may be **appended after** other commands on a
+  line — the corpus does this (`|10000$COMPAT$`, `|10000$DTW$`) — but **nothing may follow it**,
+  because a text string argument runs to end of line. The shipped corpus always gives the
+  heartbeat its own line (`SHADOW.FN`), which is the convention this project follows.
+- The shipped pacing is a **content overlay**, not a binary patch: `_transform/inner/ICONS/`,
+  regenerated by `_transform/scripts/pace_wipes.py <orig-icons> <dest-icons> [min-sec] [max-sec]`
+  (always reads `_original/`, so retuning cannot compound). Current target: 0.5 s at `WIPE01`'s
+  step count up to 1.5 s at the largest, clamped, scaled on drawing-step count.
+- `RIP_BAUD_EMULATION` (level 3, `e`, `rate_val:4`) appears **nowhere** in the payload or the
+  INIs, and an injected `!|3e2GW0` (115,200; encoding verified correct — `!|J10` sets base 36)
+  stalled the engine outright, so it is likely unimplemented. See `TODO.md`.
+
