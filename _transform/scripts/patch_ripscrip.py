@@ -528,18 +528,35 @@ def build(src, dst):
     LC_VA = align(KF_VA + len(j), 4)
     pad8 = b'\x90' * (LC_VA - (KF_VA + len(j)))
 
-    # ---- stub K: LoadCursorA wrapper that sizes SYSTEM cursors to track the canvas scaling, so the
-    #      client cursor stays proportional to the 1280x960 render surface at any window size / DPI
-    #      (instead of the OS DPI-scaled giant). size = 32 * dw/1280 = dw/40, where dw is the present's
-    #      4:3 dest width (dw = min(clientW, clientH*4/3)); clamped [8,256]. Loaded via LoadImageA at
-    #      that size (resolved once through GetProcAddress) and cached by (idc,size) so it only reloads
-    #      when the scale changes. App cursors (hInst!=0) fall through to the real LoadCursorA.
-    #      IATs: GetModuleHandleA 0x1009659c, GetProcAddress 0x100965ac, GetClientRect 0x10096644,
-    #      LoadCursorA 0x10096680.  Globals: G_LOADIMAGE, G_CUR_IDC, G_CUR_SIZE, G_CUR_HANDLE.
+    # ---- stub K: LoadCursorA wrapper that pins every mouse cursor to CURSOR_PX device pixels.
+    #
+    #      LoadCursorA has no size argument: it hands back the cursor at the system metric
+    #      (SM_CXCURSOR), which is DPI-scaled, so at 192 DPI everything arrives at 64x64 -- twice
+    #      the size the artwork was drawn for. LoadImageA takes an explicit cx/cy, so we route
+    #      every call through it instead. The size is ABSOLUTE DEVICE PIXELS; no DPI arithmetic
+    #      is wanted or needed -- asking for 32 gives 32 at any DPI.
+    #
+    #      This must cover APP cursors too, not just system ones. Ripscrip.dll ships 14 RT_CURSOR
+    #      resources of its own (ids 1-14, all authored 32x32) -- the RIP arrow, the hand/pointer
+    #      used over mouse fields, and so on -- loaded at 0x100345d3 as LoadCursorA(hInst, id).
+    #      Those are the cursors actually seen over the canvas, so an hInst!=0 early-out would
+    #      miss the entire visible problem; hInst is forwarded to LoadImageA verbatim instead.
+    #
+    #      LR_SHARED keeps the system from handing back a fresh handle per call (the RIP cursor
+    #      flips arrow<->pointer on every mouse-field crossing, which would otherwise leak one
+    #      cursor each time). It is safe ONLY because every request uses the same CURSOR_PX --
+    #      the shared cache is keyed by resource, not size. A size that varied at runtime would
+    #      have to drop LR_SHARED and DestroyCursor on replace instead.
+    #
+    #      The (hInst,name,size) cache short-circuits the common repeat call.
+    #      IATs: GetModuleHandleA 0x1009659c, GetProcAddress 0x100965ac, LoadCursorA 0x10096680.
+    #      Globals: G_LOADIMAGE, G_CUR_IDC, G_CUR_SIZE, G_CUR_HANDLE, G_CUR_INST.
+    CURSOR_PX = 32                  # what the 1997 artwork was drawn at; Windows' classic default
     G_LOADIMAGE = SECT_VA + 0x818
     G_CUR_IDC = SECT_VA + 0x81c
     G_CUR_SIZE = SECT_VA + 0x820
     G_CUR_HANDLE = SECT_VA + 0x824
+    G_CUR_INST = SECT_VA + 0x828
     U32_STR = SECT_VA + 0x830       # "user32.dll\0"
     LI_STR = SECT_VA + 0x840        # "LoadImageA\0"
     my_loadcursor = """
@@ -548,9 +565,6 @@ def build(src, dst):
         sub  esp, 16
         push ebx
         push esi
-        mov  eax, [ebp+8]
-        test eax, eax
-        jnz  ml_real
         mov  eax, [0x%x]
         test eax, eax
         jnz  ml_haveimg
@@ -565,34 +579,11 @@ def build(src, dst):
         jz   ml_real
         mov  [0x%x], eax
     ml_haveimg:
-        lea  eax, [ebp-16]
-        push eax
-        push dword ptr [0x%x]
-        call dword ptr [0x10096644]
-        mov  ecx, [ebp-8]
-        mov  edx, [ebp-4]
-        mov  eax, edx
-        shl  eax, 2
-        cdq
-        mov  ebx, 3
-        idiv ebx
-        cmp  eax, ecx
-        jle  ml_dwok
-        mov  eax, ecx
-    ml_dwok:
-        cdq
-        mov  ebx, 40
-        idiv ebx
-        cmp  eax, 8
-        jge  ml_clmin
-        mov  eax, 8
-    ml_clmin:
-        cmp  eax, 256
-        jle  ml_clmax
-        mov  eax, 256
-    ml_clmax:
-        mov  esi, eax
+        mov  esi, %d
         mov  eax, [ebp+12]
+        cmp  eax, [0x%x]
+        jne  ml_reload
+        mov  eax, [ebp+8]
         cmp  eax, [0x%x]
         jne  ml_reload
         cmp  esi, [0x%x]
@@ -601,17 +592,19 @@ def build(src, dst):
         test eax, eax
         jnz  ml_ret
     ml_reload:
-        push 0
+        push 0x8000
         push esi
         push esi
         push 2
         push dword ptr [ebp+12]
-        push 0
+        push dword ptr [ebp+8]
         call dword ptr [0x%x]
         test eax, eax
         jz   ml_real
         mov  [0x%x], eax
         mov  ecx, [ebp+12]
+        mov  [0x%x], ecx
+        mov  ecx, [ebp+8]
         mov  [0x%x], ecx
         mov  [0x%x], esi
     ml_ret:
@@ -629,9 +622,9 @@ def build(src, dst):
         push dword ptr [esp+8]
         call dword ptr [0x10096680]
         ret  8
-    """ % (G_LOADIMAGE, U32_STR, LI_STR, G_LOADIMAGE, G_HWND,
-           G_CUR_IDC, G_CUR_SIZE, G_CUR_HANDLE,
-           G_LOADIMAGE, G_CUR_HANDLE, G_CUR_IDC, G_CUR_SIZE)
+    """ % (G_LOADIMAGE, U32_STR, LI_STR, G_LOADIMAGE, CURSOR_PX,
+           G_CUR_IDC, G_CUR_INST, G_CUR_SIZE, G_CUR_HANDLE,
+           G_LOADIMAGE, G_CUR_HANDLE, G_CUR_IDC, G_CUR_INST, G_CUR_SIZE)
     k = bytes(ks.asm(my_loadcursor, LC_VA)[0])
 
     body = a + pad + b + pad2 + c + pad3 + e + pad4 + f + pad5 + g + pad6 + h + pad7 + j + pad8 + k

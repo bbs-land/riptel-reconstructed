@@ -11,10 +11,6 @@ nothing inside the binaries does (see Versioning).
 
 ## Bugs
 
-- [ ] **Confirm the client mouse-cursor size at full-screen / various DPI** (user to check). The rest
-      of the hot-field checklist is now verified headlessly — `.BMH` press-highlight, click firing the
-      host command, and `1M` hover (highlight + status line) all behave correctly maximized. The OS
-      cursor can't be captured by `import`, so its scaled size is the one item left to eyeball.
 - [ ] Launch shows black background ~1 frame (self-corrects). **Explained, and content-driven:**
       `MENU.FN` runs `$RESET$` (clears to black) and nothing repaints until `BLUEFADE.FN` finishes
       — see `research/rip-startup/startup.md` §1. Pre-existing (stock does it too), not a

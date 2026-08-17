@@ -111,6 +111,9 @@ def build(src, dst):
     # string constants live at a fixed offset near the end of the 0x1000 section
     USER32_STR = BASE + 0xF00     # "user32.dll\0"
     DPIAWARE_STR = BASE + 0xF20   # "SetProcessDPIAware\0"
+    LOADIMAGE_STR = BASE + 0xF40  # "LoadImageA\0"
+
+    CURSOR_PX = 32                # keep in sync with patch_ripscrip.py stub K
 
     create_stub = """
         push %d
@@ -481,12 +484,63 @@ def build(src, dst):
         ret
     """ % (w0, w1, w2, len(naws_bytes), 0x451fc0 + 4*31, 0x452380 + 4*31)
     b3 = bytes(ks.asm(naws_hook, NAWS)[0])
-    code = b1 + pad1 + b2 + pad2 + b3
+    LC = (NAWS + len(b3) + 3) & ~3
+    pad3 = b'\x90' * (LC - (NAWS + len(b3)))
+
+    # LoadCursorA wrapper — pin the EXE's cursors to CURSOR_PX device pixels, the same way
+    # patch_ripscrip.py stub K does for the engine's. LoadCursorA has no size argument and hands
+    # back SM_CXCURSOR, which scales with DPI (32@96, 64@192) and stretches 32x32 artwork 2x on a
+    # high-DPI display; LoadImageA's cx/cy are absolute device pixels, so the size is DPI-proof.
+    #   Sites: IDC_WAIT 0x41503e / 0x4159aa / 0x416b14 (the hourglass), and IDC_ARROW 0x420c0b /
+    #   0x420c4e feeding the SamplerStatus / StatusField WNDCLASSes. Without this the hourglass
+    #   comes out 64x64 on real Windows at 192 DPI while every RIP cursor is 32x32. (Under Wine
+    #   SM_CXCURSOR stays 32, so this is invisible there — it is a correctness fix, not a
+    #   reproducible-here one.)
+    #   Stateless on purpose: this .patch section is 0x60000020 (READ|EXECUTE, NOT writable), so
+    #   there is nowhere to cache. LR_SHARED makes the system own the caching instead, which also
+    #   avoids leaking a handle per call. LR_SHARED is safe only because every request uses the
+    #   same fixed size — the shared cache is keyed by resource, not size.
+    #   __stdcall(hInst, name): caller pushes name then hInst, so [ebp+8]=hInst, [ebp+12]=name.
+    #   IATs: GetModuleHandleA 0x45b670, GetProcAddress 0x45b72c, LoadCursorA 0x45b940.
+    loadcursor_hook = """
+        push ebp
+        mov  ebp, esp
+        push %d
+        call dword ptr [0x45b670]
+        test eax, eax
+        jz   el_real
+        push %d
+        push eax
+        call dword ptr [0x45b72c]
+        test eax, eax
+        jz   el_real
+        push 0x8000
+        push %d
+        push %d
+        push 2
+        push dword ptr [ebp+12]
+        push dword ptr [ebp+8]
+        call eax
+        test eax, eax
+        jz   el_real
+        pop  ebp
+        ret  8
+    el_real:
+        pop  ebp
+        push dword ptr [esp+8]
+        push dword ptr [esp+8]
+        call dword ptr [0x45b940]
+        ret  8
+    """ % (USER32_STR, LOADIMAGE_STR, CURSOR_PX, CURSOR_PX)
+    b4 = bytes(ks.asm(loadcursor_hook, LC)[0])
+
+    code = b1 + pad1 + b2 + pad2 + b3 + pad3 + b4
     assert len(code) <= 0xF00, "code overruns the string constants at +0xF00"
     # string constants at fixed offsets referenced by create_stub's DPI-aware injection
     blob = code + b'\x00' * (0xF00 - len(code))
     blob += b'user32.dll\x00';           blob += b'\x00' * (0xF20 - len(blob))
     blob += b'SetProcessDPIAware\x00';    blob += b'\x00' * (0xF40 - len(blob))
+    blob += b'LoadImageA\x00';            blob += b'\x00' * (0xF60 - len(blob))
     assert len(blob) <= 0x1000, "blob too big for section"
 
     # append a new .patch section (spare header slot exists before first raw data)
@@ -520,6 +574,12 @@ def build(src, dst):
     d.extend(blob + b'\x00' * (new_rawsz - len(blob)))
     print("  [ok] .patch section: stub@0x%x hook@0x%x (rawoff 0x%x)" % (BASE, HOOK, new_rawoff))
 
+    # redirect every LoadCursorA site -> fixed-size cursor wrapper (LC is already a runtime VA)
+    for site in (0x41503e, 0x4159aa, 0x416b14, 0x420c0b, 0x420c4e):
+        rel = (LC - (site + 5)) & 0xffffffff
+        patch(T(site), bytes([0xFF, 0x15, 0x40, 0xB9, 0x45, 0x00]),
+              bytes([0xE8]) + rel.to_bytes(4, 'little') + b'\x90',
+              "LoadCursorA->%dpx @0x%x" % (CURSOR_PX, site))
     # redirect main-window CreateWindowExA (0x409900) -> create-stub (BASE is already a runtime VA)
     rel = (BASE - (0x409900 + 5)) & 0xffffffff
     patch(T(0x409900), bytes([0xFF, 0x15, 0xAC, 0xB9, 0x45, 0x00]),

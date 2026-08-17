@@ -127,6 +127,8 @@ inventory and the gotchas. Rebuild as needed.
 | `freshprefix.sh <prefix> <payload>` | clean Win7 prefix at 192 DPI, `ctl3d32` deleted from `system32`+`syswow64`, payload into `%LocalAppData%\Programs\RIPtel`, INIs seeded into `%WINDIR%` |
 | `shot.sh <out.png>` | screenshot the main window — look the window id up **each time**, it changes per run |
 | `xin.py` | XTEST input (`move/click/press/release/key/type/find/activate/resize`), needs `python-xlib` |
+| `sweep.py <winid>` | XTEST-sweeps the pointer across canvas + menu bar and logs every distinct **mouse cursor** the X server displays (size, hotspot, pixel md5) via XFixes `get_cursor_image` — the only way to measure the OS cursor, which `import` cannot capture reliably. Hotspots identify the exact RT_CURSOR resource |
+| `peimp.py` | PE import/section parser (`imports()`, `r2r()`) — enumerate IAT addresses and count `ff15` call sites per API |
 | `tnsniff.py` | local listener that logs telnet negotiation |
 | `tnproxy.py` | transparent proxy to a real BBS logging IAC both ways — this is what found the SEND-LOCATION bug |
 | `tnrows.py` / `tnpos.py` | row-count / cursor-addressing probes |
@@ -164,6 +166,12 @@ Traps, each of which cost real time:
   small block of differing pixels in the top-left corner and nothing else. Before explaining a
   few hundred stray pixels, check the difference bounding box — if it is ~16×38 at the origin,
   that is the pointer, not the engine.
+- ⚠ **Measuring the mouse cursor needs real XTEST motion, not a warp, and the window focused.**
+  `XWarpPointer` alone does not make the engine call SetCursor, so the probe reads whatever X
+  inherited (the desktop theme cursor, e.g. 30×30) and the app looks like it sets nothing at all.
+  Drive a sequence of `fake_input(MotionNotify)` steps across the canvas instead, and sample after
+  each — the arrow/pointer only swap when the pointer actually crosses a RIP mouse field. Sampling
+  once right after launch is also unreliable: the startup/wait cursor is still up for a second or two.
 - ⚠ **Disable the TTY text window before any pixel comparison:** all-zero RIP_TEXT_WINDOW, the
   form 7 shipped `.RIP` files use. Otherwise the blinking text caret sits on the canvas and makes
   otherwise-identical renders differ. **When inlining it in a stream that also carries ANSI/text,
@@ -224,8 +232,19 @@ Injected `.patch` section @ VMA **0x495000** (RVA 0x95000, chars 0x60000020):
   `IAC SB NAWS 0 80 0 25 IAC SE` (12 B built inline, `send` 0x436dec on socket `[0x44b0f4]`), sets
   0x451fc0[31]=1 / 0x452380[31]=0 and posts 0x464 like the handler's own WILL case; any other option
   tail-jumps the original 0x41eb19. Cols/rows must track `patch_ripscrip.py`'s rows[] table.
+- `loadcursor_hook` — LoadCursorA wrapper pinning the EXE's cursors to `CURSOR_PX` (32) device px via
+  `GetModuleHandleA("user32.dll")`@0x45b670 → `GetProcAddress("LoadImageA")`@0x45b72c → `LoadImageA(hInst,
+  name, IMAGE_CURSOR, 32, 32, LR_SHARED)`, falling back to the real LoadCursorA@0x45b940 on any failure.
+  String at section **+0xF40** "LoadImageA". Counterpart to `patch_ripscrip.py` stub K — keep `CURSOR_PX`
+  in sync. **Stateless by design:** this section is `0x60000020` (READ|EXECUTE, *not* writable), so there
+  is nowhere to cache a resolved pointer or a handle; `LR_SHARED` makes the system do both, which also
+  avoids leaking a cursor per call. Safe only while the size is a compile-time constant — the shared
+  cache is keyed by resource, not size.
 - Redirects: CreateWindowExA call @0x409900 → create_stub; lpfnWndProc operand @0x40989f: 0x407345 → hook;
-  DO-handler call @0x41e4ba → naws_hook.
+  DO-handler call @0x41e4ba → naws_hook; the 5 LoadCursorA sites (`ff1540b94500`) 0x41503e, 0x4159aa,
+  0x416b14 (IDC_WAIT — the hourglass) and 0x420c0b, 0x420c4e (IDC_ARROW → the `SamplerStatus` /
+  `StatusField` WNDCLASSes) → loadcursor_hook. Not observable under Wine (`SM_CXCURSOR` stays 32 there);
+  it is real Windows at 192 DPI that would otherwise show a 64×64 hourglass beside 32×32 RIP cursors.
 - One-byte fix: SEND-LOCATION subneg queue length @0x41faeb `6a 05`→`6a 20` (see Telnet negotiation).
 - Key IATs: GetSystemMetrics 0x45b904, CreateWindowExA 0x45b9ac, GetClientRect 0x45b908, GetWindowRect 0x45b8f8, MoveWindow 0x45b94c, GetWindowLongA 0x45b9a0, ShowWindow 0x45b91c, InvalidateRect 0x45b9ec, GetModuleHandleA 0x45b670, GetProcAddress 0x45b72c. Orig wndproc 0x407345; screen-dim globals 0x43e67c/0x43e680; class-style imm @0x409898 (kept 0x23 = CS_HREDRAW|VREDRAW).
 
@@ -403,7 +422,11 @@ Stubs & redirects:
 - `caret_hook` — at the sole SetCaretPos site, scale caret position stage→window (4:3 dest) AND rescale caret SIZE (destroy+recreate a solid caret when the scaled cell size changes; native cell = font-table entry `base=[inst+0x12]+2*movsx[[inst+0x46]+0x35]`, charW `[base+0x4c]`, charH `[base+0x56]`). Redirect SetCaretPos@0x10018cd8 (`ff15c8660910`).
 - `caret_reset` — transparent CreateCaret thunk: zero G_CARETW then jmp real CreateCaret, so a WM_SETFOCUS recreate while resized re-scales next SetCaretPos. Redirect the 4 CreateCaret sites 0x100043ca/0x10007ac7/0x10007fe4/0x10008384 (`ff154c660910`).
 - `killfocus_hook` — on WM_KILLFOCUS clear the stuck rollover hint: point hover hit-test 0x10004035 at off-field coords (clears every field's highlight+hint) then destroy the caret. Redirect the WM_KILLFOCUS dispatch je @0x10004457 (RIP_ProcessEvent case).
-- `my_loadcursor` — LoadCursorA wrapper: for SYSTEM cursors (hInst==0) size to track the canvas scale (size = 32·dw/1280 = dw/40 from the 4:3 dest, clamp [8,256]) via LoadImageA (resolved through GetProcAddress@0x100965ac / GetModuleHandleA@0x1009659c / LoadLibraryA@0x100965f8), cached by (idc,size); app cursors pass through. Redirect the 6 standard LoadCursorA sites 0x10006523,0x10034549,0x10034558,0x100345d3,0x1003460f,0x1003467a (`ff1580660910`). Client-arrow set fn: 0x10034635 (via WM_SETCURSOR case 0x100045bd).
+- `my_loadcursor` — LoadCursorA wrapper pinning **every** mouse cursor to `CURSOR_PX` (32) device pixels via LoadImageA (resolved through GetProcAddress@0x100965ac / GetModuleHandleA@0x1009659c), cached by (hInst,name,size). Redirect the 6 LoadCursorA sites 0x10006523,0x10034549,0x10034558,0x100345d3,0x1003460f,0x1003467a (`ff1580660910`). Client-arrow set fn: 0x10034635 (via WM_SETCURSOR case 0x100045bd).
+  - ⚠ **It must NOT skip app cursors (`hInst!=0`) — that was the original bug.** `Ripscrip.dll` ships **14 RT_CURSOR resources of its own** (ids 1–14, all authored 32×32): the RIP arrow (id 1, hotspot 9,3), the hand/pointer used over mouse fields (ids 4/10, hotspot 12,2), and ~10 centre-hotspot (15,15) crosshair/drag shapes. Site **0x100345d3** loads them as `LoadCursorA(hInst, id)` — these are the cursors actually seen over the canvas, so an `hInst!=0` early-out missed the entire visible problem while appearing to work.
+  - `LoadCursorA` has **no size argument**: it returns the cursor at `SM_CXCURSOR`, which scales with DPI on Wine *and* Windows (32@96, 64@192), stretching the 32×32 artwork 2× at 192 DPI. `LoadImageA`'s `cx`/`cy` are **absolute device pixels** — asking for 32 gives 32 at any DPI. No DPI arithmetic is needed or wanted, and no Wine-vs-native detection: verified byte-identical cursors (XFixes md5) at both 96 and 192 DPI.
+  - `LR_SHARED` (0x8000) is required: the RIP cursor flips arrow↔pointer on every mouse-field crossing, which otherwise leaks a handle per flip. It is safe **only** because every request uses the same fixed size — the shared cache is keyed by resource, not size. Any runtime-varying size must drop `LR_SHARED` and `DestroyCursor` on replace instead.
+  - Not the app's doing: the `riptel` main window class registers **`hCursor = NULL`** (`xor ebx,ebx` @0x409861, WNDCLASS+24 stored @0x409892, RegisterClassA @0x4098ca in RIPTEL.EXE). With no class cursor the app never resets the cursor on plain mouse-move, so an idle/unfocused window shows whatever X inherited (the desktop theme cursor). Only real pointer motion over a mouse field makes the engine call SetCursor — a single `XWarpPointer` does not, which makes naive probing read the desktop cursor and look like "the app sets nothing".
 
 ## `$COLORS$` 32-bit overflow (Ripscrip.dll) — patch N
 

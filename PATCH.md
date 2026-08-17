@@ -10,8 +10,8 @@ original binaries.
 
 | File | Original MD5 | Patched MD5 | What changed |
 |------|--------------|-------------|--------------|
-| `RIPTEL.EXE`   | `3e343f33…` | `e26c37d1…` | registration, time-bomb, windowed launch, nag, dialogs, license text, telnet fixes |
-| `Ripscrip.dll` | `bade8b1f…` | `6a853409…` | supersampled scaling, cursor scaling, 80×25 text, font-scale + edge fixes |
+| `RIPTEL.EXE`   | `3e343f33…` | `582a6d82…` | registration, time-bomb, windowed launch, nag, dialogs, license text, telnet fixes, mouse-pointer size |
+| `Ripscrip.dll` | `bade8b1f…` | `4a1529c1…` | supersampled scaling, mouse-pointer size, 80×25 text, font-scale + edge fixes |
 | `Ctl3d32.dll`  | (v2.31)     | `656243be…` | loads from the app folder instead of the Windows system dir |
 
 `RIPTEL.INI` / `RIPSCRIP.INI` and `riptel.pho` are shipped pre-seeded (see below);
@@ -64,6 +64,12 @@ they are data files, not code patches.
   It now correctly shows the dithered gradient the demo screens were designed with.
 - **Text cursor scales with the window.** The blinking cursor tracks both position and
   size as the window is resized (including different RIP font/region sizes).
+- **Mouse pointer is the right size again.** The program's own mouse pointers — the arrow, the
+  hand shown over clickable areas, and the hourglass — were drawn as 32×32 pictures in 1997. On a
+  modern high-DPI display Windows stretched them to double size, so they looked oversized and
+  blurry against the artwork. They are now always shown at their original 32×32, at any
+  display-scaling setting. Note this means the pointer keeps the program's own 1997 artwork and
+  its fixed size rather than following your Windows mouse-pointer theme or size preference.
 - **DPI-aware.** The app now declares itself DPI-aware, so the RIP display fills the window
   correctly at any Windows/Wine display-scaling setting (e.g. 150% / 192 DPI) while the menus
   render at the readable, scaled size. (No effect at 100% / 96 DPI.)
