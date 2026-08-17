@@ -133,6 +133,11 @@ inventory and the gotchas. Rebuild as needed.
 | `tnrip.py` / `tnmode.py` | row counts across RIP reset phases / per text mode. **Prefer `tnmode.py`** — it implements the wire framing correctly |
 | `tnripver.py <port>` | probes `ESC[!` / `ESC[<n>!` and dumps the raw RIPscrip version reply |
 | `tncolors.py <port>` | probes `$COLORS$` and `<<IF>>` branches via RIP_QUERY mode 0; found the 32-bit overflow |
+| `tnpal2.py` / `tnpal3.py` / `tnbmppal.py` | palette behaviour — see `research/color-palettes.md` |
+| `tnimg.py` / `tnimg2.py` / `tnimg3.py` | image loading across stage sizes, colour depths, formats — see `research/image-loading.md` |
+| `tnjpegpal.py` | proves the JPEG path resolves against the *live* palette (with 8-bpp/24-bit BMP controls) |
+| `tnstock2.py` | the image-loading headlines re-run on stock binaries |
+| `imgcmp.py <shotdir>` | diffs a screenshot against a reference the harness scales itself (nearest-neighbour); this is what proved the client's stretch is exact |
 
 Traps, each of which cost real time:
 
@@ -148,6 +153,24 @@ Traps, each of which cost real time:
   timing — I misread exactly this as reply lag.
 - ⚠ **Wire framing** for RIP scenes silently no-ops commands when wrong — see the framing rules in
   Terminal text geometry below.
+- ⚠ **Establish the canvas rectangle per-run; never hard-code it.** The canvas is 1280×960
+  device px, but its **top offset depends on the Windows DPI setting and the menu-bar height
+  that results** — it is *not* a constant. It happened to be `y=37` at the 192 DPI this prefix
+  uses; at 96 DPI or any other setting it will differ. Derive it each run by best-match search:
+  slide the reference over candidate offsets and take the one that maximises exact-pixel count.
+  A wrong origin turned a genuinely 100.0 %-exact render into "83 % exact, max delta 255" and
+  would have supported a completely wrong conclusion.
+- ⚠ **`import -window` captures the mouse cursor if it is over the window.** It shows up as a
+  small block of differing pixels in the top-left corner and nothing else. Before explaining a
+  few hundred stray pixels, check the difference bounding box — if it is ~16×38 at the origin,
+  that is the pointer, not the engine.
+- ⚠ **Disable the TTY text window before any pixel comparison:** all-zero RIP_TEXT_WINDOW, the
+  form 7 shipped `.RIP` files use. Otherwise the blinking text caret sits on the canvas and makes
+  otherwise-identical renders differ. **When inlining it in a stream that also carries ANSI/text,
+  introduce with SOH and terminate with `|#|#|#`** so the command cannot bleed into the text:
+  `\x01|w0000000000|#|#|#\r`. The bare `!|`-at-line-start form is only safe in a pure-RIP stream.
+- ⚠ **Stock binaries show the registration nag before they will connect. Dismiss it with
+  Cancel / Escape — NOT Enter.** Enter takes the default button, which is *Register*.
 - **House rule (maintainer's request): never leave a connected BBS window open.** Kill the app as
   soon as a test finishes. Use the local harnesses where possible and only hit a real BBS
   (`vert.synchro.net`) when the test genuinely needs one.

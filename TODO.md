@@ -204,12 +204,14 @@ as a value "in the wild" before it is.
          re-presented) changes nothing — only re-issuing the drawing commands does.
          **Palette-cycling animation does not work at all.** The 1.54 text describes EGA hardware
          behaviour that a Windows DIB implementation cannot reproduce.
-      2. **Bitmaps are wholly independent of the RIP palette.** They carry their own colour table
-         and never consult it — unaffected by a palette change, by a repaint, or by reloading with
-         a different palette in force. Verified index-by-index (16/16 → 0/16 against a native-bar
-         control) with `TESTEGA.BMP`, whose palette is exactly the default RIP 16. Worth an
-         explicit note because every shipped `ICONS/*.BMP` uses the EGA 16 at 0-15 in the engine's
-         default order, so an image *looking* right proves nothing.
+      2. **Paletted bitmaps ARE resolved through the RIP palette, at load time.** ⚠ This point
+         previously said the opposite; that was wrong and is corrected in
+         `research/image-loading.md`. A 4/8-bpp BMP is nearest-RGB matched into whatever palette
+         is active when it loads; only a 24-bit BMP (pixel-exact) or a load with flag 2 (commit
+         the file's palette) escapes it. The earlier "bitmaps keep their own colours" reading came
+         from testing with `TESTEGA.BMP`, whose palette *is* the default RIP 16 — making the remap
+         the identity function. Worth an explicit note because every shipped `ICONS/*.BMP` uses the
+         EGA 16 at 0-15 in the engine's default order, so an image *looking* right proves nothing.
       3. **One table, not two.** `!|Q`/`!|a` (the "16-colour Desktop Palette") and `!|D`/`!|d`
          (the 256-entry Drawing Palette) write the same structure — the 16-colour set is entries
          0-15. A 3.x `!|D` on 0-15 recolours 1.54-style content and vice versa.
@@ -219,4 +221,80 @@ as a value "in the wild" before it is.
          RIP_RESET_WINDOWS restores the default 16-colour palette; it restores the whole 256 too.
       6. All of the above reproduced on **100% stock binaries**, so it is engine behaviour and not
          an artefact of this project's patches.
+- [ ] **Update/clarify the spec on image loading — BMP, JPEG and PNG.**
+      Not release-blocked. Full evidence, measurements and re-runnable harnesses:
+      `research/image-loading.md` (+ `research/assets/make_imgtests.py`). Points to land:
+      1. **Everything except a 24-bit BMP is quantised to the active RIP 256-colour palette at
+         load time** — paletted BMPs *and* JPEGs alike, and it happens even though the device is
+         32-bit and `$COLORS$` reports 16777216. Measured against a self-built nearest-neighbour
+         reference: 24-bit BMP **100.0% pixel-exact**; 8-bpp BMP 8.6%; JPEG q95 7.2%. All three
+         quantising paths land on the *same* wrong values (170→168, 85→84, (40,40,48)→(52,52,52)),
+         which are default-palette entries. **And it is the *live* palette, not a fixed internal
+         table** — changing the palette with `!|D` moves **88.6%** of a JPEG's pixels
+         (positive control, 8-bpp BMP: 93.2%; negative control, 24-bit BMP: **0**). Having no
+         palette of its own is exactly why a JPEG cannot escape: there is no `!|1b` flag 2
+         equivalent, and `RIP_IMAGE_STYLE` flag 8 is documented as ignored for JPEGs, so **a host
+         has no way to obtain a full-fidelity JPEG.** The counter-intuitive asymmetry is worth
+         stating in the spec: a 24-bit BMP and a JPEG carry the same kind of data (24-bit RGB, no
+         palette), yet the BMP is pixel-exact and the JPEG is quantised — the difference is the
+         code path, not the data. For full-fidelity photographic artwork, ship a 24-bit BMP.
+         This also contradicts the flag-2 prose in `4.0-icons-and-bitmaps.md`, which says that on
+         a terminal "already running in a 32K, 64K or 24-bit color mode … there are more than
+         plenty colors to represent the bitmap perfectly" and the palette is therefore ignored.
+         The shipping driver quantises anyway.
+      1b. **The remap is a nearest-RGB colour match, not index passthrough**, and `!|D` can only
+         write palette entries **0-63** (a write with `start=128` is accepted and silently does
+         nothing; pacing, chunk size and framing make no difference). Both proven with a file whose
+         colour table is byte-identical to the engine default: after greying entries 0-63 its cells
+         do NOT come out grey (8/64), they re-match to the nearest surviving colour (`0000a8` ->
+         `2800a8`, `00a800` -> `28b400`), while flag 2 makes the image immune. Consequence worth
+         stating: a host **cannot** drive the terminal into a chosen 256-colour gamut, and 64 is the
+         size of the EGA master that `!|Q`/`!|a` already index. Also: the default entries 0-63 are
+         **not** the EGA 64 master - it is the classic VGA layout (16 EGA, 16 greys, cube from 32),
+         and the EGA 16 use `a8`/`54`, not `aa`/`55`, which is where every `170->168` shift comes from.
+      2. **`RIP_LOAD_BITMAP` flag 2 commits only the first 236 palette entries** (236 = 256 − 20,
+         Windows' reserved static colours). Indices 236-255 are nearest-matched into the committed
+         0-235 set — verified entry-by-entry with a 256-cell index probe. Authored art should stay
+         at ≤236 colours or ship as 24-bit. A 4-bpp BMP + flag 2 is 100.0% exact.
+      3. **Flag 4 (auto-dither) is a no-op** on a modern display — byte-identical output with and
+         without, on both 8-bpp and 24-bit sources.
+      4. **`(x1,y1) = 0,0` ("verbatim") is in DEVICE pixels and ignores the world frame.** The
+         spec says the bitmap "is shown verbatim in whatever resolution of the disk based file"
+         without saying which coordinate space that is. Proven: the same source under world
+         640×480 and world 2560×1920 renders at identical device size. The destination rectangle,
+         when non-zero, *is* in world units. An oversized verbatim image is **clipped silently**,
+         not scaled — the likely cause of "large images don't load" reports. Worth spelling out
+         *why*, because the origin is in range and nothing looks out of bounds: in verbatim mode
+         the destination **extent** is not in the command at all, it comes from the file's own
+         pixel dimensions applied in device space, so a 1920×1440 file at `(0,0)` implies a
+         1920×1440 destination on a 1280×960 canvas. Verified pixel-identical to the source's
+         top-left 1280×960 crop.
+         **Add authoring guidance: always pass a destination rectangle.** Verbatim mode is
+         resolution-*dependent* placement — the very thing the 2.0 world frame exists to avoid —
+         so the same file covers a different fraction of the screen on every terminal and is
+         cropped rather than fitted on a small one. The corpus agrees unanimously: **69 of 69**
+         `!|1b` uses give an explicit rectangle, **0** use verbatim.
+         ⚠ **And fix an outright error in `4.0-icons-and-bitmaps.md`**, which claims "menu scenes
+         place TELBUT.BMP button skins with `(x1,y1)` zero for verbatim size". They do not —
+         `MENU.MNU` uses `!|1b3Y7YCCAY0000000000TELBUT.BMP`, `x1,y1` = `CCAY`. No shipped file
+         places a bitmap verbatim, so that sentence should be replaced with the census above.
+      5. **The world frame does not affect a full-stage image at all** — byte-identical renders
+         across five different world frames. Worth stating explicitly; it follows from `!|f` being
+         a pure coordinate mapping but is easy to assume otherwise. Also confirmed live: the
+         default frame after `!|*` really is **640×350** (`$WORLDW$`/`$WORLDH$` query).
+      6. **1-component (grayscale/"GrayPEG") JPEG renders as colour garbage.** A 3-component JPEG
+         with R=G=B renders correctly; the same picture as true grayscale is corrupted (2.5% exact,
+         max delta 255 — greys emerge as teal, blue, RGB noise). The white paper advertises GrayPEG
+         support; none of the 7 shipped JPEGs is grayscale, so the path was never exercised. Hosts
+         should convert to 3-component. **Progressive JPEG works** — it was the a-priori suspect
+         and is not the problem.
+      7. **PNG is not supported and fails completely silently** through both `!|1p` and `!|1b` —
+         no error box, no modal, nothing on the wire. **Missing files also fail silently**, which
+         contradicts the spec text for both `RIP_LOAD_BITMAP` and `RIP_LOAD_ICON` ("a box should be
+         displayed on screen indicating that the given bitmap could not be loaded"). A host cannot
+         distinguish "asset missing" from "asset is black".
+      8. **Scaling is nearest-neighbour** (`StretchBlt`/`COLORONCOLOR`), provably: a 24-bit BMP
+         matches a nearest-neighbour resize with max delta 0.
+      9. The grayscale-JPEG corruption and the flag-2 palette commit both reproduce on **100%
+         stock binaries**.
 - [ ] **Make repository public** - Make the `bbs-land/riptel-reconstructed` project public.

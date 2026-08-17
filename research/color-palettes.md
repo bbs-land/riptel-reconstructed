@@ -133,7 +133,29 @@ palette, and extends it: the reset restores the 256-entry palette too. Practical
 for scene authors: a palette set up before a `!|*` is gone after it, which is the same trap as
 the coordinate prologue (see `rip-startup/startup.md` §6).
 
-## 6. Bitmaps carry their own colours — the RIP palette does not touch them
+## 6. Bitmaps and the RIP palette
+
+> ## ⚠ SUPERSEDED — this section's conclusion is wrong
+>
+> This section concluded that bitmaps carry their own colours and never consult the RIP
+> palette. **They do consult it.** A paletted BMP is nearest-RGB matched into the palette
+> that is active at load time, unless `RIP_LOAD_BITMAP` flag 2 is set to commit the file's
+> own palette first. Only 24-bit BMPs bypass the palette entirely.
+>
+> The test below fooled itself: `TESTEGA.BMP`'s 16 colours *are* the RIP default 16, so
+> remapping it into that palette is the identity function. It looked like "the file's own
+> colours" because the remap had nothing to change. The `TESTPTN.BMP` anomaly recorded as
+> unexplained below is the same effect showing through on an image that *does* have a
+> palette of its own.
+>
+> The draw-time rule in §1 is unaffected and still holds — a palette change never recolours
+> anything already on the canvas, image or primitive. What is wrong here is only the claim
+> about which colours a bitmap gets *at load time*.
+>
+> Full measurements, the 236-entry commit limit, and the corrected model:
+> **[image-loading.md](image-loading.md)**.
+
+The original section is kept below for the record.
 
 Tested with **`TESTEGA.BMP`**: 16 colours, palette set to *exactly* the live RIP default 16, so
 every colour in the image coincides with a palette entry. Drawn beside 16 native bars using
@@ -174,7 +196,7 @@ So the difference between the two is *not* "RIP pixels recolour and image pixels
 | | colour source | palette change alone | re-issue the command |
 |---|---|---|---|
 | RIP primitive (`\|B`, `\|L`, `\|c` …) | RIP palette, at draw time | no effect | **new palette applied** |
-| Bitmap (`\|1b` …) | the file's own embedded palette | no effect | **still the file's colours** |
+| Bitmap (`\|1b` …) | ~~the file's own embedded palette~~ **the active RIP palette, by nearest-RGB match at load time — unless flag 2 commits the file's palette, or the file is 24-bit** | no effect | **new palette applied** (unless 24-bit or flag 2) |
 
 This is exactly how a Windows DIB implementation behaves: a palette index becomes a GDI
 pen/brush RGB when the primitive is drawn, and a BMP is a DIB carrying its own colour table
@@ -184,8 +206,37 @@ repaint can help (§1) and why bitmaps are wholly independent of the palette (§
 Practical rules for scene authors:
 - set the palette **before** drawing anything that should use it;
 - to recolour, re-send the drawing commands — there is no display list to replay;
-- to recolour artwork, ship a differently-paletted bitmap; palette commands will never do it;
+- to recolour artwork, ship a differently-paletted bitmap — or, per
+  [image-loading.md](image-loading.md), change the palette and **reload** the bitmap, which
+  does work for paletted BMPs loaded without flag 2;
 - palette-cycling animation is unavailable, for both primitives and images.
+
+## 6b. `!|D` only writes the low 64 entries
+
+Measured by reading all 256 entries back off the screen — 256 RIP-drawn bars, one per index,
+which works because primitives resolve against the palette at draw time.
+
+| How a 256-shade grey palette was sent | Entries that actually changed |
+|---|---|
+| one `!\|D` num=32 start=0 | 0–31 |
+| one `!\|D` num=32 **start=128** | **none at all** |
+| 8 × `!\|D` num=32 covering 0–255 | **0–63 only** |
+| 8 × `!\|D` num=32, paced 1.5 s apart | **0–63 only** — not a pacing problem |
+| 16 × `!\|D` num=16 covering 0–255 | 0–47 |
+
+**`RIP_SET_DRAWING_PALETTE` does not write entries at or above 64.** A write with `start=128`
+is accepted and silently does nothing. Framing (`|#|#|#` vs CRLF), chunk size and pacing make
+no difference.
+
+64 is the size of the EGA master palette that `!|Q` selects its 16 from and that `!|a` indexes
+with its `value` argument, so the driver appears to keep a 64-entry writable palette underneath
+the 256-entry interface.
+
+Consequence for §1–§6: a host **cannot** put the terminal into an arbitrary 256-colour gamut.
+Setting all 256 entries to greys leaves 192 of them at their defaults, so a photograph still
+renders in colour. Any experiment that assumes a full-palette replacement took effect is
+measuring something else — **always read the palette back with drawn primitives in the same
+scene.**
 
 ## 7. The engine's default 256-entry palette
 
@@ -196,6 +247,28 @@ Sampled off screen by drawing one line per index:
 | 0–15 | the EGA/RIP 16, standard order (black, blue, green, cyan, red, magenta, brown, ltgray, dkgray, ltblue, ltgreen, ltcyan, ltred, ltmagenta, yellow, white) |
 | 16–~31 | greyscale ramp (`000000 101010 202020 343434 444444 545454 646464 747474` …) |
 | rest | an RGB colour cube; the tail runs `… FFD800 FFD854 FFD8A8 FFD8FF FFFF00 FFFF54 FFFFA8 FFFFFF` |
+
+Full read-back of entries 0–63, sampled one bar per index:
+
+```
+  0: 000000 0000a8 00a800 00a8a8 a80000 a800a8 a85400 a8a8a8
+  8: 545454 5454ff 54ff54 54ffff ff5454 ff54ff ffff54 ffffff
+ 16: 000000 101010 202020 343434 444444 545454 646464 747474
+ 24: 888888 989898 a8a8a8 b8b8b8 c8c8c8 dcdcdc ececec ffffff
+ 32: 000000 000054 0000a8 0000ff 002400 002454 0024a8 0024ff
+ 40: 004800 004854 0048a8 0048ff 006c00 006c54 006ca8 006cff
+ 48: 009000 009054 0090a8 0090ff 00b400 00b454 00b4a8 00b4ff
+ 56: 00d800 00d854 00d8a8 00d8ff 00ff00 00ff54 00ffa8 00ffff
+```
+
+> **Entries 0–63 are _not_ the 64-colour EGA master.** It is a natural guess given §6b's
+> 64-entry write ceiling, but the layout is the classic VGA one — 16 EGA, 16 greys, then the
+> cube begins at 32 (red fixed at 0 through entry 63, stepping to `28` at 64). Only 8 of the
+> first 64 entries have all three channels drawn from the EGA level set {0, 85, 170, 255}.
+>
+> Note also that the "EGA 16" at 0–15 use **`a8`/`54` (168/84)**, not `aa`/`55` (170/85). That
+> is the source of the `170 → 168` and `85 → 84` shifts seen throughout
+> [image-loading.md](image-loading.md) whenever content is resolved through this palette.
 
 i.e. the classic VGA 256 layout. **The EGA set is at the START (0–15), not at the end** — worth
 stating because the last entries being white/yellow can give the opposite impression.
@@ -238,7 +311,7 @@ unaffected, but the absolute difference is **not explained**.
 | Does a 3.x `!|D` affect 1.x content? | **Yes** |
 | Does `!|*` restore defaults? | **Yes** |
 | Does `M08` reset the palette? | **No** |
-| Do BMPs use their own palette? | **Yes** — verified index-by-index; unaffected by change, repaint *or* reload |
+| Do BMPs use their own palette? | ~~Yes~~ **No — superseded, see §6 and [image-loading.md](image-loading.md).** Paletted BMPs are nearest-matched into the active RIP palette at load time; only 24-bit BMPs, or loads with flag 2, keep the file's colours |
 | Where is the EGA 16 in the default 256? | **Entries 0–15**, not at the end |
 | Is any of this caused by our patches? | **No** — reproduced on 100% stock binaries |
 
@@ -246,8 +319,11 @@ unaffected, but the absolute difference is **not explained**.
 
 - `!|a` (RIP_ONE_PALETTE) not isolated on its own — the first-pass run bundled it with `Q`
   and the no-redraw flaw masked it. Should be re-run with a redraw.
-- Why `TESTPTN.BMP` (256-colour) shifted slightly on reload after `!|D` when the 16-colour
-  `TESTEGA.BMP` does not shift at all. Suspect loader dithering; not isolated.
+- ~~Why `TESTPTN.BMP` (256-colour) shifted slightly on reload after `!|D` when the 16-colour
+  `TESTEGA.BMP` does not shift at all.~~ **Answered** in
+  [image-loading.md](image-loading.md): paletted BMPs are nearest-matched into the active
+  palette at load time, so `!|D` changed what `TESTPTN` was matched *into*. `TESTEGA`'s
+  palette already equalled the RIP default, making its remap the identity.
 - Why the stock run samples different absolute RGB values than the patched run (§8).
 - `RIP_SWITCH_PALETTE` (level 2, `A`, one of 36 palette data-table entries) — untested.
 - Direct-RGB colour mode (`M` with a non-zero mode) vs palette-mapped — untested; every corpus

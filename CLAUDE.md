@@ -66,3 +66,16 @@ The user runs the live app on `DISPLAY=:1` and gives feedback in real time — p
 Note: if/when creating a wine prefex, and before each launch, check that the
 dpi is set to 192 instead of the default (unset, 96) so it shows decently on
 modern, higher resolution displays.
+
+When running the **stock (unpatched)** binaries for a baseline, the registration nag
+appears first and blocks the connect. Dismiss it with **Cancel / Escape — never Enter**:
+Enter takes the default button, which is *Register*.
+
+Never `pkill -f RIPTEL.EXE` — the `-f` matches the agent harness's own command line and
+kills the session shell. Use `wineserver -k` with `WINEPREFIX` set.
+
+Never leave a connected BBS window open — kill the app as soon as a test finishes.
+
+Research assets that get copied into the test prefix (e.g. test bitmaps into `ICONS/`)
+must be removed again when the test is done, so the prefix keeps matching the shipped
+payload. `_original/` is never touched.
