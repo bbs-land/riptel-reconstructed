@@ -91,7 +91,7 @@ The distribution zip (not built yet — see TODO) is the generated installer plu
 but not zipped; `outer/` is the mirror case — zipped but never staged.
 
 `both/` currently holds `license.txt` (the project notice, also used as the installer's
-`MUI_PAGE_LICENSE`) and `license.old.txt` (the stock TeleGrafix EULA). Filenames in the overlays
+`MUI_PAGE_LICENSE`) and `license.original.txt` (the stock TeleGrafix EULA). Filenames in the overlays
 are shipped verbatim — there is no rename map, so name the source file what it should ship as.
 
 ## Build + test (Wine)
@@ -262,6 +262,70 @@ Injected `.patch` section @ VMA **0x495000** (RVA 0x95000, chars 0x60000020):
     - Best-effort Y pull-up (`y = min(wr.top, wa.bottom - newH)`, floored at 0) is also applied, but
       ⚠ **do not rely on it** — the WM on the test display (`:1`) ignores app-initiated position
       changes, which is why the height cap is made relative to `wr.top` rather than to y=0.
+- `build_ini` + three profile-API wrappers — **INIs resolve next to RIPTEL.EXE, not `%WINDIR%`.**
+  Both binaries call `GetPrivateProfileStringA`/`IntA`/`WritePrivateProfileStringA` with the bare
+  names `RIPtel.ini` (0x43ea54) / `RIPTEL.INI` (0x43f358) / `RIPSCRIP.INI` (0x43f46c, and one in
+  the DLL); Windows resolves any non-full-path name to `%WINDIR%` (install-findings.md §7.1).
+  `build_ini(dst, src)` returns `<dir of GetModuleFileNameA(NULL)>\<src>`, passing through
+  NULL/empty, `\…` and `X:…` unchanged; each wrapper rewrites the **last** argument
+  (`lpFileName` in all three signatures) and calls the real API through the untouched IAT, with
+  the matching stdcall `ret` (16/24/16). `GetModuleFileNameA(NULL, …)` reports the **EXE's** path
+  even from inside the DLL, so both binaries anchor to the same directory. Stateless — the path is
+  built in the caller's frame, so both `.patch` sections stay as they were.
+  EXE IATs: GetPrivateProfileIntA 0x45b678, GetPrivateProfileStringA 0x45b694,
+  WritePrivateProfileStringA 0x45b6a4, GetModuleFileNameA 0x45b71c (9 / 13 / 19 call sites).
+  DLL IATs: 0x10096500, 0x10096508, 0x100964f8, GetModuleFileNameA 0x10096540 (1 / 3 / 1).
+  - ⚠ **The redirect is a byte-pattern scan and MUST be bounded to `.text`.** Unbounded it also
+    matches the `call dword ptr [<iat>]` *inside the wrappers being injected into `.patch`* and
+    turns each wrapper's call to the real API into a call to itself — infinite recursion at the
+    first settings read. The tell is the site count coming out one high per API (10/14/20).
+  - ⚠ **Not every site is `call dword ptr [iat]`.** The Tools-config writer caches the pointer
+    (`mov esi, [0x45b6a4]` @0x419f97) and does `call esi` for every key of all ten `[toolN]`
+    sections; patched separately as `mov esi, imm32` (`8b 35` → `be`, 6→5 bytes + NOP). Symptom
+    when missed: a stray `%WINDIR%\RIPtel.ini` holding *only* `[tool0]..[tool9]`.
+- **Default `[setup] Path` / `DownloadDir` / `UploadDir`, and `[PATHS] DLLPATH`.** All four are
+  plain `push <ptr>` `lpDefault` arguments, so repointing them at runtime buffers is a 4-byte
+  immediate swap each. Stock values are 1997 relics: `Path` and `DLLPATH` both `"C:\RIPSCRIP"`,
+  `DownloadDir` `"RECEIVE"`, `UploadDir` `"SEND"`.
+  | site | what | now points at |
+  |---|---|---|
+  | EXE 0x408de1 | lpDefault of the GetPrivateProfileStringA @0x408df0 ("setup","Path",…) | `EXEDIR_BUF` |
+  | EXE 0x40dc35 / 0x40dc4e | lpDefault args of read helper 0x40da3a(key, buf, default, size) | `DLDIR_BUF` |
+  | DLL 0x1000591f / 0x10005ac3 | lpDefault of the GetPrivateProfileStringA @0x1000592e / 0x10005ad2 | `G_EXEDIR` |
+  - ⚠ **Only the READ sites.** For DownloadDir/UploadDir, 0x40dd9d and 0x40de43 are the *writer*
+    (0x40da5e) and 0x40e912 is settings-table registration (0x40eb63); repointing those would
+    corrupt saved values. Note 0x408de6 is the *key* push — the default is the one before it.
+  - **Buffers.** EXE: `EXEDIR_BUF` 0x446000 and `DLDIR_BUF` 0x446200, carved from the dead EULA
+    slack in `.data` (chars 0xC0000040, writable) that patch 3b already zero-fills — the new
+    licence text ends well before 0x440600 and the original terminator is at 0x447c51, so ~30 KB
+    there is guaranteed-zero and unreferenced. DLL: `G_EXEDIR` at `SECT_VA+0x8a0` (its `.patch`
+    section is already RWX); blob padded 0x8a0 → 0x9c0.
+  - **Filling them: `ensure_dirs` (EXE) / `ensure_exedir` (DLL), called from `build_ini`.** That
+    ordering is the entire point. The app reads its settings at 0x40947d → 0x408dca **before it
+    creates the main window**, so `create_stub` is far too late to prepare these. A profile-API
+    wrapper, by contrast, always runs before the real API can dereference `lpDefault`, so the
+    buffers are guaranteed populated by the time a missing key falls back to them — no assumption
+    about startup order at all. Buffers start zeroed, so byte 0 doubles as the "filled yet?" flag;
+    a failed `GetModuleFileNameA` simply retries next call.
+  - `DLDIR_BUF` = `%USERPROFILE%\Downloads` via `GetEnvironmentVariableA` (not imported — resolved
+    through GetModuleHandleA/GetProcAddress on kernel32), then `CreateDirectoryA` to be sure it
+    exists; falls back to `EXEDIR_BUF`. ⚠ This is the conventional location, not a
+    `SHGetKnownFolderPath(FOLDERID_Downloads)` lookup, so a *relocated* Downloads folder is not
+    followed.
+  - ⚠ **The shipped INI must NOT set these keys.** An explicit value beats the default, so a
+    packaged `Path=C:\RIPtel` re-pins the install and moving the folder brings back
+    *"Can't open help file MESSAGES.HLP"*. `temp/riptel/`'s INIs deliberately omit `Path`,
+    `DownloadDir`, `UploadDir` and `DLLPATH` for exactly this reason.
+  - ⚠ With no INI at all the app still starts, but `ScreenDisplay` defaults to `-1` (auto) and it
+    derives mode 3 → a ~313x308 window. Stock behaviour, not caused by these patches; the shipped
+    INI carries `ScreenDisplay=0`. Read site: 0x40daae, helper 0x40d9e2(key, default, max).
+- `license gate` @0x4099c7 — reads `LicenseViewed` (0x43f54c) via 0x40d9e2; on 0 shows the modal
+  0x40a4d2, **exits the app** if declined, else writes the flag via 0x40da05. `jne`→`jmp` at
+  0x4099da takes the already-viewed exit unconditionally. Text untouched (see the 3b patch).
+- `startup tips` — `cmp [0x44fb88], 0 / je / call 0x41922c` @0x409d5d; `je`→`jmp` at 0x409d64.
+  0x44fb88 is the ShowTips global, bound to the `ShowTips` key (0x448d14) by the settings-table
+  call at 0x40ea03; the dialog's own checkbox (control 0x66) is at 0x419131/0x4191c5. The app
+  rewrites `ShowTips=1` into its INI, which is why the INI alone is not enough.
 - `naws_hook` — front-ends the telnet **DO**-option handler: option 31 replies `IAC WILL NAWS` +
   `IAC SB NAWS 0 80 0 25 IAC SE` (12 B built inline, `send` 0x436dec on socket `[0x44b0f4]`), sets
   0x451fc0[31]=1 / 0x452380[31]=0 and posts 0x464 like the handler's own WILL case; any other option

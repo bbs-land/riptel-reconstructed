@@ -31,7 +31,7 @@ checks have been removed, so it is not time-limited and needs no serial number,
 and it has been brought up to date for modern Windows and for today's much
 larger, higher-resolution displays.  It is not affiliated with, supported by, or
 endorsed by TeleGrafix.  See license.txt for the terms this build is distributed
-under, and license.old.txt for the original TeleGrafix agreement, retained for
+under, and license.original.txt for the original TeleGrafix agreement, retained for
 reference.
 
 

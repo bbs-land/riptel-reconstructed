@@ -39,6 +39,7 @@ def build(src, dst):
     pe = struct.unpack('<I', d[0x3c:0x40])[0]
     IMAGEBASE = struct.unpack('<I', d[pe+24+28:pe+24+32])[0]
     T = lambda va: file_off(d, va)   # VA -> file offset
+    align4 = lambda v: (v + 3) & ~3
 
     def patch(off, old, new, label):
         assert bytes(d[off:off+len(old)]) == bytes(old), \
@@ -200,6 +201,7 @@ def build(src, dst):
     K32_STR = SECT_VA + 0x870       # "kernel32.dll\0"
     GTC_STR = SECT_VA + 0x880       # "GetTickCount\0"
     UPD_STR = SECT_VA + 0x890       # "UpdateWindow\0"
+    G_EXEDIR = SECT_VA + 0x8a0      # <dir of RIPTEL.EXE>, filled lazily by ensure_exedir (288 B)
     # Synchronous presents are the EXPENSIVE path (a full canvas->window StretchBlt each time),
     # so the DLL throttles them to ~30 fps. RIPTEL.EXE's WM_TIMER stays at 16 ms and flushes
     # G_DIRTY whenever the message pump IS running, so interactive repaints still land at ~60 fps;
@@ -758,14 +760,151 @@ def build(src, dst):
            G_LOADIMAGE, G_CUR_HANDLE, G_CUR_IDC, G_CUR_INST, G_CUR_SIZE)
     k = bytes(ks.asm(my_loadcursor, LC_VA)[0])
 
-    body = a + pad_p + p + pad + b + pad2 + c + pad3 + e + pad4 + f + pad5 + g + pad6 + h + pad7 + j + pad8 + k
-    assert (LC_VA - SECT_VA) + len(k) <= 0x800, "code overflows into globals"
+    # ---- stubs I: profile-API wrappers -> keep RIPSCRIP.INI next to RIPTEL.EXE ---------------
+    #   Same fix as in patch_riptel.py: the DLL reads RIPSCRIP.INI by BARE name, so Windows
+    #   resolves it to %WINDIR% instead of the install directory. These wrappers rewrite the
+    #   lpFileName argument to <dir of the EXE>\<name> and call the real API through the
+    #   untouched IAT. GetModuleFileNameA(NULL, ...) reports the EXE's path even from inside a
+    #   DLL, so the DLL and the EXE anchor to exactly the same directory.
+    #   Stateless (path built in the caller's stack frame). Genuine full paths pass through.
+    INI_BUF = 416
+
+    # ensure_exedir: fill G_EXEDIR once with the directory of RIPTEL.EXE.
+    #   Called from build_ini, so it always runs before the real profile API can dereference
+    #   lpDefault -- which is what lets the two DLLPATH reads fall back to the install directory.
+    #   Buffer starts zeroed, so byte 0 doubles as the "filled yet?" flag.
+    ED_VA = align4(LC_VA + len(k))
+    ensure_exedir = """
+        cmp  byte ptr [%d], 0
+        jne  ee_ret
+        push ecx
+        push 260
+        push %d
+        push 0
+        call dword ptr [0x10096540]
+        test eax, eax
+        jz   ee_pop
+        cmp  eax, 260
+        jae  ee_pop
+        mov  ecx, eax
+    ee_scan:
+        test ecx, ecx
+        jz   ee_pop
+        dec  ecx
+        cmp  byte ptr [ecx + %d], 0x5C
+        jne  ee_scan
+        mov  byte ptr [ecx + %d], 0
+    ee_pop:
+        pop  ecx
+    ee_ret:
+        ret
+    """ % (G_EXEDIR, G_EXEDIR, G_EXEDIR, G_EXEDIR)
+    ee = bytes(ks.asm(ensure_exedir, ED_VA)[0])
+
+    BI_VA = align4(ED_VA + len(ee))
+    build_ini = ("""
+        push ebp
+        mov  ebp, esp
+        push ebx
+        push esi
+        push edi
+        call %d
+        mov  edi, [ebp+8]""" % ED_VA) + """
+        mov  esi, [ebp+12]
+        test esi, esi
+        jz   bi_src
+        mov  al, [esi]
+        test al, al
+        jz   bi_src
+        cmp  al, 0x5C
+        je   bi_src
+        mov  al, [esi+1]
+        cmp  al, 0x3A
+        je   bi_src
+        push 260
+        push edi
+        push 0
+        call dword ptr [0x%x]
+        test eax, eax
+        jz   bi_src
+        cmp  eax, 260
+        jae  bi_src
+        mov  ecx, eax
+    bi_scan:
+        test ecx, ecx
+        jz   bi_src
+        dec  ecx
+        cmp  byte ptr [edi+ecx], 0x5C
+        jne  bi_scan
+        inc  ecx
+        add  edi, ecx
+    bi_copy:
+        mov  al, [esi]
+        mov  [edi], al
+        inc  esi
+        inc  edi
+        test al, al
+        jnz  bi_copy
+        mov  eax, [ebp+8]
+        jmp  bi_done
+    bi_src:
+        mov  eax, esi
+    bi_done:
+        pop  edi
+        pop  esi
+        pop  ebx
+        pop  ebp
+        ret
+    """ % 0x10096540
+    m = bytes(ks.asm(build_ini, BI_VA)[0])
+
+    def prof_wrap(nargs, iat, base):
+        fileoff = 8 + 4 * (nargs - 1)
+        pushes = "\n".join("        push dword ptr [ebp+%d]" % (8 + 4 * i)
+                            for i in range(nargs - 2, -1, -1))
+        src = """
+        push ebp
+        mov  ebp, esp
+        sub  esp, %d
+        push esi
+        push dword ptr [ebp+%d]
+        lea  eax, [ebp-%d]
+        push eax
+        call %d
+        add  esp, 8
+        mov  esi, eax
+        push esi
+%s
+        call dword ptr [0x%x]
+        pop  esi
+        mov  esp, ebp
+        pop  ebp
+        ret  %d
+    """ % (INI_BUF, fileoff, INI_BUF, BI_VA, pushes, iat, 4 * nargs)
+        return bytes(ks.asm(src, base)[0])
+
+    GPI_VA = align4(BI_VA + len(m))
+    n_ = prof_wrap(4, 0x10096500, GPI_VA)          # GetPrivateProfileIntA
+    GPS_VA = align4(GPI_VA + len(n_))
+    o_ = prof_wrap(6, 0x10096508, GPS_VA)          # GetPrivateProfileStringA
+    WPS_VA = align4(GPS_VA + len(o_))
+    q_ = prof_wrap(4, 0x100964f8, WPS_VA)          # WritePrivateProfileStringA
+
+    pad9 = b'\x90' * (ED_VA - (LC_VA + len(k)))
+    pad9b = b'\x90' * (BI_VA - (ED_VA + len(ee)))
+    pad10 = b'\x90' * (GPI_VA - (BI_VA + len(m)))
+    pad11 = b'\x90' * (GPS_VA - (GPI_VA + len(n_)))
+    pad12 = b'\x90' * (WPS_VA - (GPS_VA + len(o_)))
+
+    body = (a + pad_p + p + pad + b + pad2 + c + pad3 + e + pad4 + f + pad5 + g + pad6 + h
+            + pad7 + j + pad8 + k + pad9 + ee + pad9b + m + pad10 + n_ + pad11 + o_ + pad12 + q_)
+    assert (WPS_VA - SECT_VA) + len(q_) <= 0x800, "code overflows into globals"
     blob = body + b'\x00' * (0x830 - len(body))
     blob += b'user32.dll\x00';  blob += b'\x00' * (0x840 - len(blob))
     blob += b'LoadImageA\x00';   blob += b'\x00' * (0x870 - len(blob))
     blob += b'kernel32.dll\x00'; blob += b'\x00' * (0x880 - len(blob))
     blob += b'GetTickCount\x00'; blob += b'\x00' * (0x890 - len(blob))
-    blob += b'UpdateWindow\x00'; blob += b'\x00' * (0x8a0 - len(blob))
+    blob += b'UpdateWindow\x00'; blob += b'\x00' * (0x9c0 - len(blob))  # +0x8a0 G_EXEDIR (288 B)
 
     # append the section
     new_rawoff = align(len(d), FILE_ALIGN)
@@ -834,6 +973,46 @@ def build(src, dst):
         patch(T(site), bytes([0xFF,0x15,0x44,0x66,0x09,0x10]),
               bytes([0xE8]) + rel.to_bytes(4,'little') + b'\x90',
               "%s GetClientRect->hook @0x%x" % (what, site))
+    # I: redirect every profile-API call site -> the INI wrappers, so RIPSCRIP.INI resolves next
+    #    to RIPTEL.EXE instead of %WINDIR%. This is a BYTE-PATTERN scan, so it is confined to
+    #    .text: otherwise it also matches the `call dword ptr [<iat>]` inside the wrappers we
+    #    inject into .patch and turns each wrapper's call to the real API into a call to itself
+    #    (infinite recursion on the first settings read).
+    _tlo = _thi = None
+    for _i in range(nsec):
+        _h = pe + 24 + optsz + 40 * _i
+        if bytes(d[_h:_h+5]).rstrip(b'\x00') == b'.text':
+            _tlo = struct.unpack('<I', d[_h+20:_h+24])[0]
+            _thi = _tlo + struct.unpack('<I', d[_h+16:_h+20])[0]
+    assert _tlo is not None, "no .text section?"
+    _t2v = lambda o: file_off_inv(d, o)
+    for iat, stub, what in ((0x10096500, GPI_VA, "GetPrivateProfileIntA"),
+                            (0x10096508, GPS_VA, "GetPrivateProfileStringA"),
+                            (0x100964f8, WPS_VA, "WritePrivateProfileStringA")):
+        old_bytes = b'\xff\x15' + iat.to_bytes(4, 'little')
+        n2, pos = 0, _tlo
+        while True:
+            pos = bytes(d).find(old_bytes, pos, _thi)
+            if pos < 0:
+                break
+            rel = (stub - (_t2v(pos) + 5)) & 0xffffffff
+            d[pos:pos+6] = b'\xe8' + rel.to_bytes(4, 'little') + b'\x90'
+            n2 += 1
+            pos += 6
+        assert n2, "no call sites found for %s" % what
+        print("  [ok] %-28s -> ini wrapper @0x%x  (%d call sites)" % (what, stub, n2))
+
+    # J: default [PATHS] DLLPATH to the EXE's directory instead of the 1997 literal "C:\\RIPSCRIP".
+    #    Both reads (lpDefault pushed at 0x1000591f and 0x10005ac3, for the
+    #    GetPrivateProfileStringA at 0x1000592e / 0x10005ad2) bail out when the returned length is
+    #    0, so with no RIPSCRIP.INI the engine cannot find its resources and startup stalls with
+    #    the window stuck on "(Initializing)". G_EXEDIR is filled by ensure_exedir before the real
+    #    API ever looks at lpDefault.
+    for site in (0x1000591f, 0x10005ac3):
+        patch(T(site), b'\x68' + (0x100797e8).to_bytes(4, 'little'),
+              b'\x68' + G_EXEDIR.to_bytes(4, 'little'),
+              "DLLPATH default -> exe dir @0x%x" % site)
+
     # B: redirect present BitBlt (0x1000456f) -> StretchBlt hook
     rel = (HOOK_B - (0x1000456f + 5)) & 0xffffffff
     patch(T(0x1000456f), bytes([0xFF,0x15,0xE4,0x63,0x09,0x10]),
@@ -984,6 +1163,23 @@ def build(src, dst):
 
     open(dst, 'wb').write(d)
     print("done ->", dst)
+
+
+def file_off_inv(d, off):
+    """File offset -> VA (inverse of file_off)."""
+    pe = struct.unpack('<I', d[0x3c:0x40])[0]
+    IMAGEBASE = struct.unpack('<I', d[pe+24+28:pe+24+32])[0]
+    nsec = struct.unpack('<H', d[pe+6:pe+8])[0]
+    optsz = struct.unpack('<H', d[pe+20:pe+22])[0]
+    sectab = pe + 24 + optsz
+    for i in range(nsec):
+        o = sectab + 40*i
+        sva = struct.unpack('<I', d[o+12:o+16])[0]
+        raw = struct.unpack('<I', d[o+20:o+24])[0]
+        rsz = struct.unpack('<I', d[o+16:o+20])[0]
+        if raw <= off < raw + rsz:
+            return IMAGEBASE + sva + (off - raw)
+    return None
 
 
 def file_off(d, va):

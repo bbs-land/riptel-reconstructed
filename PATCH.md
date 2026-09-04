@@ -43,6 +43,23 @@ also shipped modified — see "Screen transitions" below; they are content, not 
 
 ## Window & display
 
+- **Sensible default folders.** With no setting saved yet, the program used to fall back to
+  1997 values — `C:\RIPSCRIP` for its own directory and bare `RECEIVE` / `SEND` for transfers.
+  It now uses the folder it is actually installed in, and your Windows **Downloads** folder for
+  uploads and downloads.
+- **Fully portable — unzip it anywhere and run it.** The original kept its settings in the
+  Windows directory: both programs asked Windows for `RIPtel.ini` and `RIPSCRIP.INI` by bare
+  name, and Windows always resolved that to `C:\Windows`, never the program's own folder. So a
+  copied folder started with no settings, did not know where it had been installed, and failed
+  with "Can't open help file MESSAGES.HLP". Settings now live beside `RIPTEL.EXE`, wherever you
+  put it — nothing is written to the Windows directory, nothing needs administrator rights, and
+  settings no longer disappear into `%LocalAppData%\VirtualStore\Windows`.
+- **No licence screen on first run.** The agreement box (and its "decline and quit" path) no
+  longer appears at startup. The notice is still on Help > Software licence, and the terms ship
+  as `license.txt` / `license.original.txt`.
+- **No "Did you know..." tips box at startup.** It is gone for good, not just unticked — the
+  program used to write the setting back on its own, so unticking the box did not reliably keep
+  it away.
 - **Launches in a centered, resizable window** instead of full-screen.
 - **True 4:3 client area** In a normal window the drawable area is
   auto-sized to exactly 4:3, and resizing keeps that ratio, so the picture fills the window
@@ -139,7 +156,7 @@ also shipped modified — see "Screen transitions" below; they are content, not 
 - The deliverable payload is built by `./run/stage` into `temp/staged/`
   (a build output — `temp/` is not checked in, so regenerate it rather than editing it).
   It copies `_original/files/` verbatim, runs both patchers, converts the shipped text
-  files to Windows CRLF, adds `license.txt` + `license.old.txt`, and blanks the demo
+  files to Windows CRLF, adds `license.txt` + `license.original.txt`, and blanks the demo
   phone book.
 - Start-menu/desktop shortcuts and an "open the RIPtel folder in Explorer" shortcut are in
   the drafted installer script (`_transform/installer/riptel.nsi`, not yet built). Only

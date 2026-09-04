@@ -4,10 +4,10 @@ Open tasks. GFM checkboxes — check when complete, then move the entry to `DONE
 Completed work is in `DONE.md`; RE/patch detail is in `research/reverse-engineering.md`;
 the canonical patches are `_transform/scripts/patch_riptel.py` + `_transform/scripts/patch_ripscrip.py`.
 
-Current build: **RIPTEL.EXE** md5 `b1a6fc06` + **Ripscrip.dll** md5 `210b5575`, built by the
-patcher scripts from `_original/files/`. ⚠ `temp/staged/` is **stale** — it still holds the
-previous RIPTEL.EXE (`10002430`, without the `snap43` screen bound); re-run `./run/stage`.
-It does already carry the paced wipes from `_transform/inner/ICONS/`. ⚠ The frame-pacing work in these two binaries is **not yet
+Current build: **RIPTEL.EXE** md5 `a9cfc5fa` + **Ripscrip.dll** md5 `4c121fa5`, built by the
+patcher scripts from `_original/files/`. `temp/staged/` is current (`./run/stage`) and carries
+the paced wipes from `_transform/inner/ICONS/`. `temp/riptel/` is a ready-to-run copy of the same
+payload with the INI templates resolved — it needs no installer and no `%WINDIR%` step. ⚠ The frame-pacing work in these two binaries is **not yet
 verified by measurement** — see Performance below before committing them. The **installer** version comes from `version.json`;
 nothing inside the binaries does (see Versioning).
 
@@ -245,7 +245,7 @@ has to deal with it separately (there is nothing in the template to scale).
       Unverified specifics to check on first build: the `${WordReplace}` INI-seeding loop,
       whether `winhlp32.exe` is present on the target (Windows 7+ ships it only as an optional
       download — may need a fallback), and that `File /r` picks up the empty `Files\` dir.
-- [ ] **Build the distribution zip** — probably `run/dist`, alongside `run/stage`. Contents: 1. the generated installer (`temp/RIPtel-<VERSION>-setup.exe`) 2. `_transform/both/*` — license.txt, license.old.txt (these ship **both** here and inside
+- [ ] **Build the distribution zip** — probably `run/dist`, alongside `run/stage`. Contents: 1. the generated installer (`temp/RIPtel-<VERSION>-setup.exe`) 2. `_transform/both/*` — license.txt, license.original.txt (these ship **both** here and inside
       `<INSTALLDIR>`, which is what `both/` means) 3. `_transform/outer/*` — files that ship **only** beside the installer and are never
       installed (currently empty; readme/FILE_ID.DIZ-style files would go here)
       Note `_transform/inner/*` is deliberately NOT in the zip — it is install-only, and reaches

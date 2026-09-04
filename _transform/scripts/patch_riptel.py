@@ -35,6 +35,23 @@ def build(src, dst):
     shutil.copyfile(src, dst)
     d = bytearray(open(dst, 'rb').read())
     T = lambda v: v - 0x401000 + 0x400        # .text VMA -> file
+    T2V = lambda o: o + 0x401000 - 0x400      # file -> .text VMA (inverse of T)
+    #   .text raw bounds -- the profile-API redirect below scans for a BYTE PATTERN, so it must be
+    #   confined to the original code. Without this it also matches the `call dword ptr [<iat>]`
+    #   inside the wrapper stubs we inject into .patch, and rewrites each wrapper's call to the
+    #   real API into a call to itself => infinite recursion at the first settings read.
+    _pe_off = struct.unpack('<I', d[0x3c:0x40])[0]
+    _nsec = struct.unpack('<H', d[_pe_off+6:_pe_off+8])[0]
+    _optsz = struct.unpack('<H', d[_pe_off+20:_pe_off+22])[0]
+    TEXT_LO = TEXT_HI = None
+    for _i in range(_nsec):
+        _h = _pe_off + 24 + _optsz + 40 * _i
+        if bytes(d[_h:_h+5]).rstrip(b'\x00') == b'.text':
+            _raw = struct.unpack('<I', d[_h+20:_h+24])[0]
+            _sz = struct.unpack('<I', d[_h+16:_h+20])[0]
+            TEXT_LO, TEXT_HI = _raw, _raw + _sz
+    assert TEXT_LO is not None, "no .text section?"
+
     D = lambda v: v - 0x43a000 + 0x37800      # .data VMA -> file
     assert bytes(d[D(APP_VERSION_VA):D(APP_VERSION_VA)+4]) == b'3.1\x00', \
         "app version literal moved -- update APP_VERSION_VA and the TODO note"
@@ -60,6 +77,38 @@ def build(src, dst):
 
     # ---- 3) suppress high-res performance nag ----
     patch(T(0x409e07), bytes([0x7c, 0x4b]), bytes([0xeb, 0x4b]), "video-nag jl->jmp")
+
+    # ---- 3a) never show the "Did you know..." tips dialog at startup ----
+    #   Startup runs:
+    #       0x409d5d  cmp dword ptr [0x44fb88], 0   ; the ShowTips global
+    #       0x409d64  je   0x409d6b                 ; 0 -> skip
+    #       0x409d66  call 0x41922c                 ; the tips dialog
+    #       0x409d6b  ...                           ; rest of startup
+    #   je -> jmp makes the skip unconditional, so the dialog never appears at startup no matter
+    #   what the INI says. This matters because the app REWRITES ShowTips=1 into its INI: a user
+    #   who unticks the box can still get the dialog back from a stale/duplicate INI (and on a
+    #   case-sensitive filesystem, from a second file -- see the RIPtel.ini/RIPTEL.INI note in
+    #   install-findings.md).
+    #   0x44fb88 is the ShowTips global; it is registered against the "ShowTips" INI key
+    #   (string @0x448d14) by the settings-table call at 0x40ea03, and the tips dialog's own
+    #   checkbox (control 0x66) reads/writes it at 0x419131/0x4191c5. None of that is touched --
+    #   only the startup call site -- so Help's own tips entry still works if invoked by hand.
+    patch(T(0x409d64), bytes([0x74, 0x05]), bytes([0xeb, 0x05]), "startup tips je->jmp")
+
+    # ---- 3c) never show the license modal at first run ----
+    #   Gate function @0x4099c7 (no args, cdecl, returns 1 = "carry on"):
+    #       4099c7  push 1 / push 0 / push 0x43f54c ("LicenseViewed") / call 0x40d9e2  ; read flag
+    #       4099da  jne  0x409a01                ; already viewed -> return 1
+    #       4099e2  call 0x40a4d2                ; <-- the modal
+    #       4099ec  jne  0x4099f2                ; accepted -> record it
+    #       4099ee  xor  eax, eax                ; DECLINED -> return 0, and the app exits
+    #       4099f9  call 0x40da05                ; write LicenseViewed=1
+    #       409a01  mov  eax, 1 / ret
+    #   jne -> jmp at 0x4099da takes the "already viewed" exit unconditionally, so the modal, the
+    #   decline-and-exit path and the INI write all disappear. The flag read stays (harmless) and
+    #   the text itself is untouched, so Help > Software license still shows the notice patched in
+    #   by 3b below.
+    patch(T(0x4099da), bytes([0x75, 0x25]), bytes([0xeb, 0x25]), "license gate jne->jmp")
 
     # ---- 3b) replace the License-modal text with the project notice ----
     #   The License modal shows ONE NUL-terminated C string in .data at VMA 0x43ffb4 (file
@@ -113,6 +162,18 @@ def build(src, dst):
     DPIAWARE_STR = BASE + 0xF20   # "SetProcessDPIAware\0"
     LOADIMAGE_STR = BASE + 0xF40  # "LoadImageA\0"
     SPIINFO_STR = BASE + 0xF60    # "SystemParametersInfoA\0" (resolved on demand by snap43)
+    K32_STR     = BASE + 0xF80    # "kernel32.dll\0"
+    GEV_STR     = BASE + 0xFA0    # "GetEnvironmentVariableA\0"
+    UPROF_STR   = BASE + 0xFC0    # "USERPROFILE\0"
+    DLSUF_STR   = BASE + 0xFE0    # "\\Downloads\0"
+
+    # Runtime buffers for the default install / download directory. They live in the DEAD SLACK
+    # of the original EULA string in .data (chars 0xC0000040 = writable), which patch 3b already
+    # zero-fills: the new licence text ends well before 0x440600 and the original terminator sits
+    # at 0x447c51, so 0x446000/0x446200 are inside ~30 KB of guaranteed-zero, unreferenced bytes.
+    # Zero-initialised is what makes the "filled yet?" test below work.
+    EXEDIR_BUF = 0x446000         # <dir of RIPTEL.EXE>, no trailing backslash
+    DLDIR_BUF  = 0x446200         # %USERPROFILE%\Downloads (falls back to EXEDIR_BUF)
 
     CURSOR_PX = 32                # keep in sync with patch_ripscrip.py stub K
 
@@ -675,7 +736,203 @@ def build(src, dst):
     """ % (USER32_STR, LOADIMAGE_STR, CURSOR_PX, CURSOR_PX)
     b4 = bytes(ks.asm(loadcursor_hook, LC)[0])
 
-    code = b1 + pad1 + b2 + pad2 + b3 + pad3 + b4
+    # ---- stubs I: profile-API wrappers -> keep the INIs next to RIPTEL.EXE ----------------
+    #   RIPTEL.EXE (and Ripscrip.dll) ask for their settings with the BARE names "RIPtel.ini",
+    #   "RIPTEL.INI" and "RIPSCRIP.INI". GetPrivateProfileString/Int and WritePrivateProfileString
+    #   resolve any name that is not a full path against %WINDIR%, never the program's own folder
+    #   -- install-findings.md section 7.1 calls this the single biggest portability problem, and
+    #   it is what stopped the payload from being an "unzip anywhere and run" package: with
+    #   nothing in %WINDIR% the app comes up with empty settings, does not know its own install
+    #   path, and dies with "Can't open help file MESSAGES.HLP".
+    #   These wrappers rewrite the lpFileName argument to <dir of the EXE>\<name> and then call
+    #   the real API through the untouched IAT. GetModuleFileNameA(NULL, ...) returns the EXE's
+    #   own path even when called from inside the DLL, so both binaries anchor to the same place.
+    #   Stateless: the path is built in the caller's stack frame, so the .patch section stays
+    #   READ|EXECUTE (no cached buffer, nothing to make writable).
+    #   Pass-through untouched when lpFileName is NULL/empty, starts with a backslash, or is
+    #   drive-qualified ("X:..."), so a genuine full path is never rewritten.
+    INI_BUF = 416                     # scratch: 260 for the module path + room for the name
+
+    # ensure_dirs: fill EXEDIR_BUF / DLDIR_BUF once, lazily.
+    #   Called from build_ini, i.e. from every profile-API call. That ordering is the whole point:
+    #   the app reads its settings (0x40947d -> 0x408dca) BEFORE it creates the main window, so
+    #   create_stub would be far too late to prepare these. A wrapper, by contrast, always runs
+    #   before the real API can dereference lpDefault, so the buffers are guaranteed populated by
+    #   the time a missing key falls back to them -- no assumption about startup order at all.
+    #   Buffers start zeroed, so byte 0 doubles as the "already filled?" flag; if
+    #   GetModuleFileNameA fails we simply retry on the next call.
+    ED = (LC + len(b4) + 3) & ~3
+    ensure_dirs = """
+        cmp  byte ptr [%d], 0
+        jne  ed_ret
+        push ebx
+        push esi
+        push edi
+        push 260
+        push %d
+        push 0
+        call dword ptr [0x45b71c]
+        test eax, eax
+        jz   ed_pop
+        cmp  eax, 260
+        jae  ed_pop
+        mov  ecx, eax
+    ed_scan:
+        test ecx, ecx
+        jz   ed_pop
+        dec  ecx
+        cmp  byte ptr [ecx + %d], 0x5C
+        jne  ed_scan
+        mov  byte ptr [ecx + %d], 0
+        push %d
+        call dword ptr [0x45b670]
+        test eax, eax
+        jz   ed_fallback
+        push %d
+        push eax
+        call dword ptr [0x45b72c]
+        test eax, eax
+        jz   ed_fallback
+        push 240
+        push %d
+        push %d
+        call eax
+        test eax, eax
+        jz   ed_fallback
+        cmp  eax, 240
+        jae  ed_fallback
+        lea  edi, [eax + %d]
+        mov  esi, %d
+    ed_app:
+        mov  cl, [esi]
+        mov  [edi], cl
+        inc  esi
+        inc  edi
+        test cl, cl
+        jnz  ed_app
+        push 0
+        push %d
+        call dword ptr [0x45b6e0]
+        jmp  ed_pop
+    ed_fallback:
+        mov  esi, %d
+        mov  edi, %d
+    ed_fb:
+        mov  cl, [esi]
+        mov  [edi], cl
+        inc  esi
+        inc  edi
+        test cl, cl
+        jnz  ed_fb
+    ed_pop:
+        pop  edi
+        pop  esi
+        pop  ebx
+    ed_ret:
+        ret
+    """ % (EXEDIR_BUF, EXEDIR_BUF, EXEDIR_BUF, EXEDIR_BUF,
+           K32_STR, GEV_STR, DLDIR_BUF, UPROF_STR, DLDIR_BUF, DLSUF_STR, DLDIR_BUF,
+           EXEDIR_BUF, DLDIR_BUF)
+    b4b = bytes(ks.asm(ensure_dirs, ED)[0])
+
+    BI = (ED + len(b4b) + 3) & ~3     # build_ini
+    build_ini = ("""
+        push ebp
+        mov  ebp, esp
+        push ebx
+        push esi
+        push edi
+        call %d
+        mov  edi, [ebp+8]""" % ED) + """
+        mov  esi, [ebp+12]
+        test esi, esi
+        jz   bi_src
+        mov  al, [esi]
+        test al, al
+        jz   bi_src
+        cmp  al, 0x5C
+        je   bi_src
+        mov  al, [esi+1]
+        cmp  al, 0x3A
+        je   bi_src
+        push 260
+        push edi
+        push 0
+        call dword ptr [0x45b71c]
+        test eax, eax
+        jz   bi_src
+        cmp  eax, 260
+        jae  bi_src
+        mov  ecx, eax
+    bi_scan:
+        test ecx, ecx
+        jz   bi_src
+        dec  ecx
+        cmp  byte ptr [edi+ecx], 0x5C
+        jne  bi_scan
+        inc  ecx
+        add  edi, ecx
+    bi_copy:
+        mov  al, [esi]
+        mov  [edi], al
+        inc  esi
+        inc  edi
+        test al, al
+        jnz  bi_copy
+        mov  eax, [ebp+8]
+        jmp  bi_done
+    bi_src:
+        mov  eax, esi
+    bi_done:
+        pop  edi
+        pop  esi
+        pop  ebx
+        pop  ebp
+        ret
+    """
+    b5 = bytes(ks.asm(build_ini, BI)[0])
+
+    # one wrapper per API: nargs (for the stdcall ret) and the IAT of the real function
+    def prof_wrap(nargs, iat, base):
+        fileoff = 8 + 4 * (nargs - 1)          # [ebp+..] of lpFileName, always the LAST arg
+        pushes = "\n".join("        push dword ptr [ebp+%d]" % (8 + 4 * i)
+                            for i in range(nargs - 2, -1, -1))
+        src = """
+        push ebp
+        mov  ebp, esp
+        sub  esp, %d
+        push esi
+        push dword ptr [ebp+%d]
+        lea  eax, [ebp-%d]
+        push eax
+        call %d
+        add  esp, 8
+        mov  esi, eax
+        push esi
+%s
+        call dword ptr [0x%x]
+        pop  esi
+        mov  esp, ebp
+        pop  ebp
+        ret  %d
+    """ % (INI_BUF, fileoff, INI_BUF, BI, pushes, iat, 4 * nargs)
+        return bytes(ks.asm(src, base)[0])
+
+    GPI = (BI + len(b5) + 3) & ~3
+    b6 = prof_wrap(4, 0x45b678, GPI)           # GetPrivateProfileIntA
+    GPS = (GPI + len(b6) + 3) & ~3
+    b7 = prof_wrap(6, 0x45b694, GPS)           # GetPrivateProfileStringA
+    WPS = (GPS + len(b7) + 3) & ~3
+    b8 = prof_wrap(4, 0x45b6a4, WPS)           # WritePrivateProfileStringA
+
+    pad4 = b'\x90' * (ED - (LC + len(b4)))
+    pad4b = b'\x90' * (BI - (ED + len(b4b)))
+    pad5 = b'\x90' * (GPI - (BI + len(b5)))
+    pad6 = b'\x90' * (GPS - (GPI + len(b6)))
+    pad7 = b'\x90' * (WPS - (GPS + len(b7)))
+
+    code = (b1 + pad1 + b2 + pad2 + b3 + pad3 + b4 + pad4 + b4b + pad4b
+            + b5 + pad5 + b6 + pad6 + b7 + pad7 + b8)
     assert len(code) <= 0xF00, "code overruns the string constants at +0xF00"
     # string constants at fixed offsets referenced by create_stub's DPI-aware injection
     blob = code + b'\x00' * (0xF00 - len(code))
@@ -683,6 +940,10 @@ def build(src, dst):
     blob += b'SetProcessDPIAware\x00';    blob += b'\x00' * (0xF40 - len(blob))
     blob += b'LoadImageA\x00';            blob += b'\x00' * (0xF60 - len(blob))
     blob += b'SystemParametersInfoA\x00'; blob += b'\x00' * (0xF80 - len(blob))
+    blob += b'kernel32.dll\x00';         blob += b'\x00' * (0xFA0 - len(blob))
+    blob += b'GetEnvironmentVariableA\x00'; blob += b'\x00' * (0xFC0 - len(blob))
+    blob += b'USERPROFILE\x00';          blob += b'\x00' * (0xFE0 - len(blob))
+    blob += b'\\Downloads\x00';          blob += b'\x00' * (0x1000 - len(blob))
     assert len(blob) <= 0x1000, "blob too big for section"
 
     # append a new .patch section (spare header slot exists before first raw data)
@@ -722,6 +983,55 @@ def build(src, dst):
         patch(T(site), bytes([0xFF, 0x15, 0x40, 0xB9, 0x45, 0x00]),
               bytes([0xE8]) + rel.to_bytes(4, 'little') + b'\x90',
               "LoadCursorA->%dpx @0x%x" % (CURSOR_PX, site))
+    # I: redirect every profile-API call site to the wrappers, so the INIs resolve next to the EXE
+    for iat, stub, what in ((0x45b678, GPI, "GetPrivateProfileIntA"),
+                            (0x45b694, GPS, "GetPrivateProfileStringA"),
+                            (0x45b6a4, WPS, "WritePrivateProfileStringA")):
+        old_bytes = b'\xff\x15' + iat.to_bytes(4, 'little')
+        n, pos = 0, TEXT_LO
+        while True:
+            pos = bytes(d).find(old_bytes, pos, TEXT_HI)
+            if pos < 0:
+                break
+            rel = (stub - (T2V(pos) + 5)) & 0xffffffff
+            d[pos:pos+6] = b'\xe8' + rel.to_bytes(4, 'little') + b'\x90'
+            n += 1
+            pos += 6
+        assert n, "no call sites found for %s" % what
+        print("  [ok] %-28s -> ini wrapper @0x%x  (%d call sites)" % (what, stub, n))
+
+    #   ...and one call site does NOT use `call dword ptr [iat]`: the Tools-config writer caches
+    #   the function pointer once (`mov esi, [0x45b6a4]` @0x419f97) and then does `call esi` for
+    #   every key of all ten [toolN] sections. The byte-pattern scan above cannot see it, so it is
+    #   handled explicitly here: load the wrapper's address as an immediate instead. Without this
+    #   the tools config alone still went to %WINDIR% (found by diffing the prefix after a run --
+    #   a stray %WINDIR%\RIPtel.ini containing only [tool0]..[tool9]).
+    #   `mov esi, [mem]` (8b 35 imm32) is 6 bytes; `mov esi, imm32` (be imm32) is 5, so pad 1 NOP.
+    patch(T(0x419f97), b'\x8b\x35' + (0x45b6a4).to_bytes(4, 'little'),
+          b'\xbe' + WPS.to_bytes(4, 'little') + b'\x90',
+          "tools WritePrivateProfile ptr")
+
+    # ---- default [setup] Path / DownloadDir / UploadDir when the key is absent -------------
+    #   These are plain `push <ptr>` lpDefault arguments, so repointing them at the runtime
+    #   buffers is a 4-byte immediate swap each. Stock values are 1997 relics:
+    #       Path        "C:\\RIPSCRIP"  -> <dir of RIPTEL.EXE>
+    #       DownloadDir "RECEIVE"       -> %USERPROFILE%\\Downloads
+    #       UploadDir   "SEND"          -> %USERPROFILE%\\Downloads
+    #   Path @0x408de6 is the lpDefault of the GetPrivateProfileStringA at 0x408df0 ("setup",
+    #   "Path", ..., "RIPTEL.INI"). DownloadDir/UploadDir @0x40dc35/0x40dc4e are the lpDefault
+    #   args of the read helper 0x40da3a(key, buf, default, size), which forwards to the same API.
+    #   Only the READ sites are touched: 0x40dd9d/0x40de43 are the writer (0x40da5e) and 0x40e912
+    #   is settings-table registration (0x40eb63) -- repointing those would corrupt saved values.
+    #   Without Path the app cannot locate MESSAGES.HLP, ICONS/ or FONTS/ and dies at startup with
+    #   "Can't open help file MESSAGES.HLP" -- which is exactly what a fresh install with no INI
+    #   used to do.
+    for site, oldptr, newptr, what in (
+            (0x408de1, 0x43f34c, EXEDIR_BUF, "Path default -> exe dir"),
+            (0x40dc35, 0x448ce8, DLDIR_BUF,  "DownloadDir default -> Downloads"),
+            (0x40dc4e, 0x448cd4, DLDIR_BUF,  "UploadDir default -> Downloads")):
+        patch(T(site), b'\x68' + oldptr.to_bytes(4, 'little'),
+              b'\x68' + newptr.to_bytes(4, 'little'), what)
+
     # redirect main-window CreateWindowExA (0x409900) -> create-stub (BASE is already a runtime VA)
     rel = (BASE - (0x409900 + 5)) & 0xffffffff
     patch(T(0x409900), bytes([0xFF, 0x15, 0xAC, 0xB9, 0x45, 0x00]),

@@ -40,8 +40,8 @@ git lfs pull
 | `research/`           | Durable RE record: `reverse-engineering.md` (patches, addresses, build+test) and `install-findings.md`.                |
 | `PATCH.md`            | End-user changelog (plain language).                                                                                   |
 | `TODO.md` / `DONE.md` | Open / completed tasks.                                                                                                |
-| `_transform/inner/`   | Overlay shipped inside `<INSTALLDIR>` only — `readme.txt` and the paced `ICONS/WIPE*.FN`. Applied last, so it wins.     |
-| `_transform/both/`    | Overlay shipped both in the zip and inside `<INSTALLDIR>` (`license.txt`, `license.old.txt`).                          |
+| `_transform/inner/`   | Overlay shipped inside `<INSTALLDIR>` only — `readme.txt` and the paced `ICONS/WIPE*.FN`. Applied last, so it wins.    |
+| `_transform/both/`    | Overlay shipped both in the zip and inside `<INSTALLDIR>` (`license.txt`, `license.original.txt`).                     |
 | `temp/`               | Build output (e.g. `temp/staged/`). **Git-ignored.**                                                                   |
 
 ## Build
