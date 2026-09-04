@@ -236,7 +236,32 @@ Injected `.patch` section @ VMA **0x495000** (RVA 0x95000, chars 0x60000020):
   - WM_SIZE(5) → if resizing-flag set, pass to orig; else `snap43` (4:3 client snap).
   - mouse 0x200–0x209 → remap window→1280×960 stage (letterbox-aware).
   - else → jmp orig wndproc 0x407345.
-  - `snap43` subroutine: GetClientRect(0x45b908)/GetWindowRect(0x45b8f8)/MoveWindow(0x45b94c) to make the CLIENT exactly 4:3.
+  - `snap43` subroutine: GetClientRect(0x45b908)/GetWindowRect(0x45b8f8)/MoveWindow(0x45b94c) to make the CLIENT exactly 4:3, **width-driven but screen-bounded**:
+    - Returns immediately when `GetWindowLongA(hwnd, GWL_STYLE) & WS_MAXIMIZE`. A maximized window
+      must keep the size the WM gave it — the DLL's present already pillarboxes any aspect. Without
+      this guard, maximize ran the width-driven snap and produced a client `3440*3/4 = 2580` px tall
+      on a 1440 px screen: **the "full screen hides content behind the bottom bar" bug** (TODO ~L93).
+      It was the app, not Wine or the WM. Measured: pre-fix Alt+Enter → window `3440×1393` at y=85
+      (bottom 1478 on a 1440 screen); post-fix → `3440×1275`, the WM's own maximized geometry.
+    - The height cap is the work area **below the window's own top**:
+      `SystemParametersInfoA(SPI_GETWORKAREA=0x30)` → `wa.bottom - wr.top`, floored at 240 px.
+      When it clamps, the WIDTH is derived from that height (`client_w = client_h*4/3`) instead —
+      so widening by the frame can never push the bottom off the screen.
+      ⚠ `SM_CYFULLSCREEN` and `SM_CYMAXIMIZED` were both tried first and are both **wrong** here:
+      they are heights measured from y=0, so a window at y=250 still ended ~100–200 px past the
+      screen bottom, and `SM_CYMAXIMIZED` additionally includes the off-screen maximized frame.
+    - `SystemParametersInfoA` is **not in the IAT**, and the `.patch` section is READ|EXECUTE (not
+      writable) so a resolved pointer cannot be cached. It is resolved per call via
+      GetModuleHandleA(0x45b670)+GetProcAddress(0x45b72c) using the `SystemParametersInfoA` string
+      at `BASE+0xF60`; that costs nothing because `snap43` only runs on resize *release* /
+      restore / programmatic sizing, never per frame. Falls back to `GetSystemMetrics(SM_CYSCREEN)`.
+    - Skips the `MoveWindow` entirely when both dimensions are already within 2 px. This replaced
+      the old `|cw*3 - ch*4| < 8` early-out, which could not see the clamp (a window already 4:3
+      but taller than the screen would never be corrected). It also bounds the reentrancy:
+      MoveWindow → WM_SIZE → `snap43`, which converges in at most one extra 1 px step.
+    - Best-effort Y pull-up (`y = min(wr.top, wa.bottom - newH)`, floored at 0) is also applied, but
+      ⚠ **do not rely on it** — the WM on the test display (`:1`) ignores app-initiated position
+      changes, which is why the height cap is made relative to `wr.top` rather than to y=0.
 - `naws_hook` — front-ends the telnet **DO**-option handler: option 31 replies `IAC WILL NAWS` +
   `IAC SB NAWS 0 80 0 25 IAC SE` (12 B built inline, `send` 0x436dec on socket `[0x44b0f4]`), sets
   0x451fc0[31]=1 / 0x452380[31]=0 and posts 0x464 like the handler's own WILL case; any other option

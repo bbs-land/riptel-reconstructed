@@ -4,10 +4,10 @@ Open tasks. GFM checkboxes — check when complete, then move the entry to `DONE
 Completed work is in `DONE.md`; RE/patch detail is in `research/reverse-engineering.md`;
 the canonical patches are `_transform/scripts/patch_riptel.py` + `_transform/scripts/patch_ripscrip.py`.
 
-Current build: **RIPTEL.EXE** md5 `10002430` + **Ripscrip.dll** md5 `9348d0ca`, built by the
-patcher scripts from `_original/files/`. `temp/staged/` is produced by
-`./run/stage` and is current (it now also carries the paced wipes from
-`_transform/inner/ICONS/`). ⚠ The frame-pacing work in these two binaries is **not yet
+Current build: **RIPTEL.EXE** md5 `b1a6fc06` + **Ripscrip.dll** md5 `9348d0ca`, built by the
+patcher scripts from `_original/files/`. ⚠ `temp/staged/` is **stale** — it still holds the
+previous RIPTEL.EXE (`10002430`, without the `snap43` screen bound); re-run `./run/stage`.
+It does already carry the paced wipes from `_transform/inner/ICONS/`. ⚠ The frame-pacing work in these two binaries is **not yet
 verified by measurement** — see Performance below before committing them. The **installer** version comes from `version.json`;
 nothing inside the binaries does (see Versioning).
 
@@ -78,6 +78,11 @@ nothing inside the binaries does (see Versioning).
         ⚠ Swallowing it may well be deliberate — forwarding WM_SIZE could make the engine realloc
         its canvas, which the pinned-stage design exists to avoid ("avoids losing live content on
         canvas realloc"). Test forwarding it, but watch for canvas loss.
+        ⚠ **Still true after the full-screen fix**, but note the maximize path changed: `snap43`
+        now returns immediately when `WS_MAXIMIZE` is set (see `DONE.md`), so on a
+        maximize/restore `wmsize` swallows WM_SIZE *and* does no `MoveWindow` — the window keeps
+        the WM's geometry. That removes a size change the old code introduced, but it does not
+        notify the engine either, so this lead is unaffected.
       - Note a window **move** also raises WM_ENTERSIZEMOVE/EXITSIZEMOVE, so it sets G_RESIZING
         (presents skipped during the drag) and on release runs `snap43` + `InvalidateRect(NULL)` —
         i.e. **moving the window forces the full clean repaint and would clear the corruption**.
@@ -90,13 +95,6 @@ nothing inside the binaries does (see Versioning).
         the *pattern* of corruption between two single runs proves nothing — compare invariants
         (the pinned offset) or run many trials. And full-window `get_image` polling is ~5 MB per
         sample and does perturb timing; sample a thin strip when the timing matters.
-- [ ] When going full screen part of the client surface area is getting hidden behind my bottom 
-      launch bar on my OS... I'm not sure if it's a resize/snap detection bug, a bug 
-      with fullscreen available detection in wine, or a bug with PopOS/Cosmic... Cosmic 
-      apps seem to be respecting my full screen resize, so it's likely either Wine or the app itself.
-
-      Need to double-check the full screen "as available size" detection vs full screen, scale to
-      the screen/window dimensions, logic?
 - [ ] Re-check the remaining unhooked `GetClientRect` sites in Ripscrip.dll for the same
       "engine sees the real window instead of the 1280×960 stage" class of bug that produced the
       full-screen status-line defect. Ten sites total; 0x10033ad8 (display) and 0x100410fb (font

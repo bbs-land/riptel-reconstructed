@@ -44,8 +44,15 @@ also shipped modified — see "Screen transitions" below; they are content, not 
 ## Window & display
 
 - **Launches in a centered, resizable window** instead of full-screen.
-- **True 4:3 client area — no black side bars.** The window auto-sizes so the drawable
-  area is exactly 4:3, and resizing keeps that ratio.
+- **True 4:3 client area — no black side bars.** In a normal window the drawable area is
+  auto-sized to exactly 4:3, and resizing keeps that ratio, so the picture fills the window
+  edge to edge. (Full screen is the exception — see below.)
+- **The window can no longer grow off the bottom of the screen.** Because a 4:3 shape ties the
+  height to the width, dragging the frame wider used to push the bottom of the window down past
+  the desktop, and going full screen did the same — part of the picture ended up hidden behind
+  the taskbar. Resizing now stops at the bottom of the usable desktop area and makes the window
+  narrower rather than taller, and full screen keeps exactly the size the desktop gives it,
+  centring the picture with black bars at the sides instead of running off the bottom.
 - **Smooth RIP scaling (the big one).** The RIP engine renders into a fixed
   1280×960 picture which is then smoothly scaled to whatever size the window is:
   - Making the window **smaller** downscales with halftone smoothing (crisp).

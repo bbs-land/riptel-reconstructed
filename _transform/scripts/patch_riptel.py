@@ -112,6 +112,7 @@ def build(src, dst):
     USER32_STR = BASE + 0xF00     # "user32.dll\0"
     DPIAWARE_STR = BASE + 0xF20   # "SetProcessDPIAware\0"
     LOADIMAGE_STR = BASE + 0xF40  # "LoadImageA\0"
+    SPIINFO_STR = BASE + 0xF60    # "SystemParametersInfoA\0" (resolved on demand by snap43)
 
     CURSOR_PX = 32                # keep in sync with patch_ripscrip.py stub K
 
@@ -208,6 +209,22 @@ def build(src, dst):
     #                       Timers with any other id fall through to the original wndproc untouched.
     #   WM_SIZE          -> while dragging: do nothing (frozen); else snap CLIENT to exact 4:3
     #   WM_EXITSIZEMOVE  -> clear the flag, snap to 4:3, and force ONE clean repaint (snap on release)
+    #   snap43           -> width-driven 4:3 (height = client_w*3/4), but BOUNDED:
+    #                       * returns immediately if WS_MAXIMIZE is set. A maximized window must
+    #                         keep the size the WM gave it; the DLL's present already pillarboxes
+    #                         any aspect. Snapping it instead produced a client 3440*3/4 = 2580 px
+    #                         tall on a 1440 px screen -- the whole full-screen "content off the
+    #                         bottom" bug.
+    #                       * clamps the derived window height to what is actually left below the
+    #                         window's own top -- GetSystemMetrics(SM_CYMAXIMIZED), i.e. the work
+    #                         area (taskbar-aware, unlike SM_CYFULLSCREEN which also measures from
+    #                         y=0 and so lets a window at y=250 still end 200 px past the screen),
+    #                         minus wr.top, with a 240 px floor. When it clamps it derives the
+    #                         WIDTH from that height instead (client_w = client_h*4/3), so
+    #                         widening by the frame can never push the bottom off the screen.
+    #                       * then pulls Y up so top+height still fits, and skips the MoveWindow
+    #                         entirely when both dimensions are already within 2 px (this replaces
+    #                         the old |cw*3-ch*4| < 8 early-out, which could not see the clamp).
     #   mouse            -> remap client coords to the 1280x960 stage (letterbox aware)
     #   else             -> original wndproc 0x407345
     # The G_RESIZING address is a hard contract with patch_ripscrip.py (DLL @ base 0x10000000).
@@ -309,11 +326,16 @@ def build(src, dst):
     snap43:
         push ebp
         mov  ebp, esp
-        sub  esp, 48
+        sub  esp, 64
         push ebx
         push esi
         push edi
         mov  esi, [ebp+8]
+        push -16
+        push esi
+        call dword ptr [0x45b9a0]
+        test eax, 0x01000000
+        jnz  sizedone
         lea  eax, [ebp-16]
         push eax
         push esi
@@ -324,33 +346,112 @@ def build(src, dst):
         jle  sizedone
         test edi, edi
         jle  sizedone
-        mov  eax, ebx
-        lea  eax, [eax+eax*2]
-        mov  ecx, edi
-        shl  ecx, 2
-        sub  eax, ecx
-        cdq
-        xor  eax, edx
-        sub  eax, edx
-        cmp  eax, 8
-        jl   sizedone
         lea  eax, [ebp-32]
         push eax
         push esi
         call dword ptr [0x45b8f8]
+        mov  eax, [ebp-24]
+        sub  eax, [ebp-32]
+        sub  eax, ebx
+        mov  [ebp-40], eax
         mov  eax, [ebp-20]
         sub  eax, [ebp-28]
         sub  eax, edi
-        mov  ecx, ebx
-        lea  ecx, [ecx+ecx*2]
-        sar  ecx, 2
-        add  eax, ecx
-        mov  ecx, [ebp-24]
-        sub  ecx, [ebp-32]
-        push 1
+        mov  [ebp-44], eax
+        push USER32_STR
+        call dword ptr [0x45b670]
+        test eax, eax
+        jz   s43_wafail
+        push SPIINFO_STR
         push eax
+        call dword ptr [0x45b72c]
+        test eax, eax
+        jz   s43_wafail
+        push 0
+        lea  ecx, [ebp-64]
         push ecx
-        push dword ptr [ebp-28]
+        push 0
+        push 48
+        call eax
+        test eax, eax
+        jz   s43_wafail
+        mov  eax, [ebp-52]
+        test eax, eax
+        jg   s43_haveb
+    s43_wafail:
+        push 1
+        call dword ptr [0x45b904]
+        mov  [ebp-52], eax
+    s43_haveb:
+        mov  eax, [ebp-52]
+        mov  ecx, [ebp-28]
+        test ecx, ecx
+        jge  s43_topok
+        xor  ecx, ecx
+    s43_topok:
+        sub  eax, ecx
+        cmp  eax, 240
+        jge  s43_haveh
+        mov  eax, 240
+    s43_haveh:
+        mov  [ebp-36], eax
+        mov  edi, ebx
+        lea  edi, [edi+edi*2]
+        sar  edi, 2
+        add  edi, [ebp-44]
+        mov  eax, [ebp-24]
+        sub  eax, [ebp-32]
+        mov  [ebp-48], eax
+        mov  eax, [ebp-36]
+        test eax, eax
+        jle  s43_check
+        cmp  edi, eax
+        jle  s43_check
+        mov  edi, eax
+        sub  eax, [ebp-44]
+        cmp  eax, 4
+        jl   sizedone
+        shl  eax, 2
+        cdq
+        mov  ecx, 3
+        idiv ecx
+        add  eax, [ebp-40]
+        mov  [ebp-48], eax
+    s43_check:
+        mov  eax, [ebp-24]
+        sub  eax, [ebp-32]
+        sub  eax, [ebp-48]
+        cdq
+        xor  eax, edx
+        sub  eax, edx
+        cmp  eax, 2
+        jg   s43_move
+        mov  eax, [ebp-20]
+        sub  eax, [ebp-28]
+        sub  eax, edi
+        cdq
+        xor  eax, edx
+        sub  eax, edx
+        cmp  eax, 2
+        jle  sizedone
+    s43_move:
+        mov  eax, [ebp-28]
+        mov  ecx, [ebp-52]
+        test ecx, ecx
+        jle  s43_ytop
+        sub  ecx, edi
+        cmp  eax, ecx
+        jle  s43_ytop
+        mov  eax, ecx
+    s43_ytop:
+        test eax, eax
+        jge  s43_go
+        xor  eax, eax
+    s43_go:
+        push 1
+        push edi
+        push dword ptr [ebp-48]
+        push eax
         push dword ptr [ebp-32]
         push esi
         call dword ptr [0x45b94c]
@@ -463,6 +564,9 @@ def build(src, dst):
         pop  ebp
         jmp  0x407345
     """
+    wndproc_hook = (wndproc_hook
+                    .replace('USER32_STR', str(USER32_STR))
+                    .replace('SPIINFO_STR', str(SPIINFO_STR)))
     b2 = bytes(ks.asm(wndproc_hook, HOOK)[0])
     NAWS = (HOOK + len(b2) + 3) & ~3
     pad2 = b'\x90' * (NAWS - (HOOK + len(b2)))
@@ -578,6 +682,7 @@ def build(src, dst):
     blob += b'user32.dll\x00';           blob += b'\x00' * (0xF20 - len(blob))
     blob += b'SetProcessDPIAware\x00';    blob += b'\x00' * (0xF40 - len(blob))
     blob += b'LoadImageA\x00';            blob += b'\x00' * (0xF60 - len(blob))
+    blob += b'SystemParametersInfoA\x00'; blob += b'\x00' * (0xF80 - len(blob))
     assert len(blob) <= 0x1000, "blob too big for section"
 
     # append a new .patch section (spare header slot exists before first raw data)
