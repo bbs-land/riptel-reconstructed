@@ -11,3 +11,4 @@ _transform/installer/version.nsh
 
 __pycache__/
 *.pyc
+out/

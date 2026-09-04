@@ -563,19 +563,79 @@ everything around it, and only misbehaves once the window stops being 1280 wide.
 full-screen status-line bug and is the first thing to suspect for similar "only wrong when
 maximized" defects. Ten `GetClientRect` (IAT 0x10096644) sites:
 
+✅ **Audit completed (2026-09-04)** — every site now has a decided verdict, not a guess.
+Four are hooked; five are confirmed correct as-is; one is confirmed wrong but deliberately left
+unhooked pending a test this harness cannot run (see below).
+
 | Site | Role | Verdict |
 |---|---|---|
 | 0x10033ad8 | display resize → engine display RECT | **hooked** (`gcr_hook`) |
 | 0x100410fb | fn 0x10040ed0, scalable/RFF font point size = `clientW*72/refW` | **hooked** — was the full-screen status-line bug |
-| 0x10027aef | fn 0x10027a90, sizes an offscreen DC/bitmap from the client and scales by it | **suspect** — likely RIP_GET_IMAGE / port capture; over-allocates and mis-scales when maximized |
-| 0x100034f9, 0x100188a2 | after `GetParent`, child↔parent rect mapping | probably fine |
-| 0x10012bdd | builds a clip region for the **window** DC (`SelectClipRgn` on [inst+0x62]) | window space — correct as-is |
-| 0x10005f5d, 0x10005f8b | init (GetDC/store window DC) + window erase PatBlt | window space — correct as-is |
-| 0x100060b4, 0x10006395 | bounds checks against 0x280/0x15e (640×350) | probably fine |
+| 0x100060b4 | `RIP_InstanceInit`, resolution-MODE ladder → `[[inst+0x22]]+0x46` | **hooked** — see below |
+| 0x10006395 | `RIP_InstanceInit`, engine ACTUAL resolution → `[[inst+0xe]]+0x2c/+0x30` | **hooked** — the small-screen 0.625× bug |
+| 0x10027aef | fn 0x10027a90, scratch-surface builder: `w*640/clientW`, `h*350/clientH` → CreateCompatibleBitmap | **hooked** — ⚠ machine-checks pass, hand-verification pending; see below |
+| 0x100034f9, 0x100188a2 | dialog centering: `GetWindowRect(dlg)` + `GetClientRect(parent)` + `ClientToScreen`, `0xFFFF`/`-1` = "centre", then clamp inside the parent | ✅ window space — correct as-is (verified by disassembly) |
+| 0x10012bdd | `CreateRectRgn` from the client → clip region for the **window** DC ([inst+0x62]) | ✅ window space — correct as-is |
+| 0x10005f8b | init: `PatBlt(BLACKNESS)` over the whole window | ✅ window space — correct as-is |
+| 0x10005f5d | init: rect filled then **overwritten at 0x100060b4 before any use** | ✅ dead — no effect |
 
 Note fn 0x10040ed0 mixes both bases: it scales some metrics off the engine display rect
 (`[inst+0x22]+0x3a` / `+0x3e`, i.e. the pinned stage) and the font size off the raw client rect.
 At 1280 wide the two agree by accident, which is why this only ever showed up maximized.
+
+### The two `RIP_InstanceInit` sites — the small-screen 0.625× bug
+
+`[[inst+0xe]]` carries the RIPscrip scaling pair: **+0x24/+0x28 = reference resolution**
+(set to 640×350 by fn 0x10031052) and **+0x2c/+0x30 = actual resolution** (set by fn 0x1003106b,
+which has exactly **one** call site, 0x100063b7, inside `RIP_InstanceInit`). Those four fields
+*are* the virtual→physical scaler: fn **0x10031084** (32-bit) and **0x100310b8** (16-bit) compute
+`coord * actual / ref` for every RIP coordinate.
+
+Both sites run *after* 0x10006078 calls the hooked display-resize 0x10033a1a — so the canvas is
+already the 1280×960 stage while these still read the real window, and nothing corrects them later.
+
+- Harmless whenever the initial client really is 1280×960, which is why it hid for so long.
+- But `create_stub` (patch_riptel.py) falls back to an **800×600 client** whenever 1280×960 +
+  chrome does not fit the screen. Then actual = 800×600 against a 1280×960 canvas scales every RIP
+  coordinate by **0.625**. ✅ **Measured on a 1024×768 Xephyr display**: the scene rendered into
+  the top-left 500×375 of the 800×600 client (500 = 800×0.625, 375 = 600×0.625, both exact) while
+  the *hooked* font sizer still drew text at full stage size — labels overflowed their buttons and
+  the copyright line was clipped off the left edge. After hooking, content spans x 0..798 of 800.
+- The mode ladder at 0x100060b4 classifies the client into `[[inst+0x22]]+0x46`: ≤640×350 → 0,
+  640×480 → 1, 800×600 → 2, 1024×768 → 3, larger → 4. Pinned to the stage it is always 4, which is
+  what a 1280-wide window already produced — so no change on normal displays.
+- Pinning also removes a standing off-by-one: the real initial client is 1280×**961** (chrome is
+  37 px — measured, window 800×637 for an 800×600 client), so actual-H was 961 against a 960 stage.
+  Not visible (the 1280 menu render is pixel-identical before and after), but now consistent.
+
+### 0x10027aef — hooked; hand-verification still pending
+
+fn 0x10027a90 (callers 0x10027a65, 0x10046b8e) converts a rect into 640×350 virtual units —
+`w*640/clientW` and `h*350/clientH`, the ×350 being the `lea/shl/sub` chain at
+0x10027b6c–0x10027b78 — and `CreateCompatibleBitmap`s that size. The source rect is stage-space,
+so the divisor must be the stage too; using the real client under-allocates the scratch surface at
+every window size except 1280×960 (maximized at 3440 wide, ~2.7× too small).
+
+`(0x10027aef, "scratch-surface")` is in the redirect list, so the divisor is now the stage.
+
+⚠ **This site is not machine-verifiable in this harness** — its path is the Demos/port-capture
+transition machinery, and synthetic XTEST input does not reach the engine at all: the pointer moves
+(verified, `query_pointer` reports the new position) but a hover over a menu button renders a
+**pixel-identical** frame, so neither the rollover hint nor a click can be triggered. What the
+machine checks *do* establish is only that it changes nothing elsewhere:
+
+| check | result |
+|---|---|
+| 1280 window, main menu, full-frame compare vs the 4-hook build | **pixel-identical** |
+| maximized 3440×1275 | still presents a 1649×1237 stage into a 1238 px client |
+| 800×600 client on a 1024×768 Xephyr display, full-frame compare | **pixel-identical** |
+
+That is expected: at a 1280×960 client the hook only moves the divisor 961 → 960, so it can only
+show up where the client is *not* the stage — i.e. maximized, in the port-capture path. It must be
+exercised by hand: **Demos → Commands → Buttons, windowed and maximized.**
+
+(Hooking it does **not** fix the "resize during a transition corrupts the canvas" bug — a separate
+open defect. Do not read a passing transition test as fixing that one.)
 
 Engine facts:
 - Instance struct: hwnd=[inst+0x66]; window DC=[inst+0x6a] (also cached at +0x62); canvas DC=[[inst+0x22]]+0x6c; display rect right/bottom=[[inst+0x22]]+0x3a/+0x3e (left/top +0x32/+0x36); field container=[inst+0x1e] (fields at [container], count [container+0x16], mouse XY [container+0x44]/[+0x48], hovered idx [container+0x4e]).

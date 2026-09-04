@@ -44,7 +44,7 @@ also shipped modified — see "Screen transitions" below; they are content, not 
 ## Window & display
 
 - **Launches in a centered, resizable window** instead of full-screen.
-- **True 4:3 client area — no black side bars.** In a normal window the drawable area is
+- **True 4:3 client area** In a normal window the drawable area is
   auto-sized to exactly 4:3, and resizing keeps that ratio, so the picture fills the window
   edge to edge. (Full screen is the exception — see below.)
 - **The window can no longer grow off the bottom of the screen.** Because a 4:3 shape ties the
@@ -53,6 +53,10 @@ also shipped modified — see "Screen transitions" below; they are content, not 
   the taskbar. Resizing now stops at the bottom of the usable desktop area and makes the window
   narrower rather than taller, and full screen keeps exactly the size the desktop gives it,
   centring the picture with black bars at the sides instead of running off the bottom.
+- **Correct picture size on smaller screens.** On a display too small to fit the program's
+  preferred window it opens at a reduced size — and the RIP picture was then drawn at only
+  five-eighths scale into the top-left corner, while the text stayed full size and spilled out of
+  its buttons. The picture now fills the window properly at any starting size.
 - **Smooth RIP scaling (the big one).** The RIP engine renders into a fixed
   1280×960 picture which is then smoothly scaled to whatever size the window is:
   - Making the window **smaller** downscales with halftone smoothing (crisp).

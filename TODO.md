@@ -4,7 +4,7 @@ Open tasks. GFM checkboxes — check when complete, then move the entry to `DONE
 Completed work is in `DONE.md`; RE/patch detail is in `research/reverse-engineering.md`;
 the canonical patches are `_transform/scripts/patch_riptel.py` + `_transform/scripts/patch_ripscrip.py`.
 
-Current build: **RIPTEL.EXE** md5 `b1a6fc06` + **Ripscrip.dll** md5 `9348d0ca`, built by the
+Current build: **RIPTEL.EXE** md5 `b1a6fc06` + **Ripscrip.dll** md5 `210b5575`, built by the
 patcher scripts from `_original/files/`. ⚠ `temp/staged/` is **stale** — it still holds the
 previous RIPTEL.EXE (`10002430`, without the `snap43` screen bound); re-run `./run/stage`.
 It does already carry the paced wipes from `_transform/inner/ICONS/`. ⚠ The frame-pacing work in these two binaries is **not yet
@@ -95,13 +95,22 @@ nothing inside the binaries does (see Versioning).
         the *pattern* of corruption between two single runs proves nothing — compare invariants
         (the pinned offset) or run many trials. And full-window `get_image` polling is ~5 MB per
         sample and does perturb timing; sample a thin strip when the timing matters.
-- [ ] Re-check the remaining unhooked `GetClientRect` sites in Ripscrip.dll for the same
-      "engine sees the real window instead of the 1280×960 stage" class of bug that produced the
-      full-screen status-line defect. Ten sites total; 0x10033ad8 (display) and 0x100410fb (font
-      sizer) are hooked — 0x10027aef was tried and reverted (see above). Remaining:
-      0x100034f9 + 0x100188a2 (post-`GetParent` mapping),
-      0x10012bdd (clip region for the window DC — window space, correct as-is), 0x10005f5d/0x10005f8b
-      (init + window erase — window space), 0x100060b4/0x10006395 (640×350 bounds checks).
+- [ ] **Hand-verify the 0x10027aef hook** (now enabled — Ripscrip.dll md5 `210b5575`). It was the
+      last undecided `GetClientRect` site; the other nine are settled (four hooked, five correct
+      as-is — see `research/reverse-engineering.md`, "the GetClientRect audit"). fn 0x10027a90 was
+      converting a stage-space rect to 640×350 virtual units by dividing by the *real client*
+      (`w*640/clientW`, `h*350/clientH`) and allocating the scratch bitmap from that, so it
+      under-allocated at every size except 1280×960 (~2.7× too small maximized at 3440 wide).
+      - ⚠ **Machine checks cannot cover this one** — synthetic XTEST input does not reach the
+        engine (pointer moves, but a hover over a menu button renders a pixel-identical frame), so
+        no rollover hint and no clicks. The automated checks only confirm it changes nothing
+        elsewhere: 1280 menu, maximized, and the 800×600 small-display render are all
+        pixel-identical to the 4-hook build.
+      - **Test by hand:** Demos → Commands → Buttons, **windowed and maximized** — the page should
+        render and the wipe transition back should look right at both sizes.
+      - To back it out: drop `(0x10027aef, "scratch-surface")` from the redirect list in
+        `_transform/scripts/patch_ripscrip.py` and rebuild.
+      - This does **not** fix the transition-corruption bug above; that is a separate defect.
 
 - [ ] **Input should go to an open modal, not to the RIPtel window behind it.** With an
       engine-raised message box up, keystrokes / clicks / focus in the main window still interact

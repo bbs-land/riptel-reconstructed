@@ -791,9 +791,45 @@ def build(src, dst):
     #    button rollover status line renders huge and clipped to the canvas edges -- the
     #    "full-screen-only garbled rollover status line". Pinning this rect to the stage makes
     #    both bases agree at every window size; the present's StretchBlt does the scaling.
-    #    NOT hooked: 0x10027aef (the animation scratch-surface builder). Tried and measured — it
-    #    does NOT fix the "resize during a transition corrupts the canvas" bug; see TODO.
-    for site, what in ((0x10033ad8, "display"), (0x100410fb, "font-sizer")):
+    #    ...and in RIP_InstanceInit's two remaining reads of the real client rect:
+    #    0x100060b4 (the resolution-MODE ladder, writes [[inst+0x22]]+0x46: <=640x350 -> 0,
+    #    640x480 -> 1, 800x600 -> 2, 1024x768 -> 3, bigger -> 4) and 0x10006395 (the engine's
+    #    ACTUAL resolution, [[inst+0xe]]+0x2c/+0x30, paired with the reference 640x350 at
+    #    +0x24/+0x28). Those two fields ARE the RIPscrip virtual->physical scaler: fns 0x10031084
+    #    (32-bit) and 0x100310b8 (16-bit) compute `coord * actual / ref` for every RIP coordinate.
+    #    Both sites run right AFTER 0x10006078 calls the (hooked) display-resize 0x10033a1a, so the
+    #    canvas is already the 1280x960 stage while these still read the window — the same
+    #    "engine sees the real window instead of the stage" bug as the font sizer, and never
+    #    corrected later (0x1003106b has exactly one call site, this one).
+    #    Harmless while the initial client IS 1280x960, which is why it hid for so long. But
+    #    create_stub falls back to an 800x600 client whenever 1280x960 + chrome does not fit the
+    #    screen (small/low-res displays, high DPI), and then actual=800x600 vs a 1280x960 canvas
+    #    scales every RIP coordinate by 0.625: the scene renders into the top-left 500x375 of the
+    #    window while the (hooked) font sizer still draws text at full stage size, so labels
+    #    overflow their buttons and the copyright line is clipped off the left edge. Verified on a
+    #    1024x768 Xephyr display. Pinning also removes a standing 961-vs-960 off-by-one on normal
+    #    displays (the initial client is 1280x961, so RIP geometry was stretched by 1/960).
+    #    ...and 0x10027aef in fn 0x10027a90 (the scratch-surface builder, callers 0x10027a65 and
+    #    0x10046b8e). Decoded: it converts a rect to 640x350 VIRTUAL units as `w*640/clientW` and
+    #    `h*350/clientH` (the *350 is the `lea/shl/sub` chain at 0x10027b6c-0x10027b78) and
+    #    CreateCompatibleBitmaps that size. The source rect is stage-space, so the divisor must be
+    #    the stage too; using the real client under-allocates the scratch surface at every window
+    #    size except 1280x960 (maximized at 3440 wide, ~2.7x too small). Near-no-op at the default
+    #    1280 window -- it only changes the divisor 961 -> 960 there.
+    #    ⚠ This one is NOT machine-verifiable in the dev harness: its path is the Demos/port-capture
+    #    transition machinery, and synthetic XTEST input does not reach the engine at all (the
+    #    pointer moves, but a hover over a menu button renders a pixel-identical frame -- no
+    #    rollover hint, no clicks). It is verified by hand: Demos -> Commands -> Buttons, windowed
+    #    and maximized. Hooking it does NOT fix the "resize during a transition corrupts the
+    #    canvas" bug -- a separate, still-open defect (see TODO).
+    #    NOT hooked, deliberately (all verified window-space, correct as-is): 0x100034f9 and
+    #    0x100188a2 (dialog centering over the parent: GetWindowRect(dlg) + GetClientRect(parent)
+    #    + ClientToScreen, 0xFFFF/-1 meaning "centre"), 0x10012bdd (CreateRectRgn for the window
+    #    DC's clip), 0x10005f8b (PatBlt BLACKNESS over the whole window at init) and 0x10005f5d
+    #    (its rect is overwritten at 0x100060b4 before any use — dead).
+    for site, what in ((0x10033ad8, "display"), (0x100410fb, "font-sizer"),
+                       (0x100060b4, "init-mode"), (0x10006395, "init-actual-res"),
+                       (0x10027aef, "scratch-surface")):
         rel = (SECT_VA - (site + 5)) & 0xffffffff
         patch(T(site), bytes([0xFF,0x15,0x44,0x66,0x09,0x10]),
               bytes([0xE8]) + rel.to_bytes(4,'little') + b'\x90',
