@@ -6,111 +6,13 @@ the canonical patches are `_transform/scripts/patch_riptel.py` + `_transform/scr
 
 Current build: **RIPTEL.EXE** md5 `a9cfc5fa` + **Ripscrip.dll** md5 `4c121fa5`, built by the
 patcher scripts from `_original/files/`. `temp/staged/` is current (`./run/stage`) and carries
-the paced wipes from `_transform/inner/ICONS/`. `temp/riptel/` is a ready-to-run copy of the same
-payload with the INI templates resolved — it needs no installer and no `%WINDIR%` step. ⚠ The frame-pacing work in these two binaries is **not yet
+the paced wipes from `_transform/inner/ICONS/`. `temp/riptel/` is the ready-to-run portable copy of the
+same payload, built by `./run/portable` — no installer, no `%WINDIR%` step, and no directory named
+in any shipped file (see `research/reverse-engineering.md`, "The portable copy"). ⚠ The frame-pacing work in these two binaries is **not yet
 verified by measurement** — see Performance below before committing them. The **installer** version comes from `version.json`;
 nothing inside the binaries does (see Versioning).
 
 ## Bugs
-
-- [ ] **Resizing during a transition animation corrupts the canvas.** Repro (automated, reliable —
-      `scratchpad/repro.py`, no connection needed, demos are local): maximize → Demos → Commands →
-      Buttons (wait for the full render) → click Back (top-right, yellow) → un-maximize 500 ms
-      later. 1 s after the resize the canvas shows the Buttons page and the Commands page
-      composited at the wrong scale with a large black region. It **self-heals** ~10 s later once
-      the transition finishes and a full present runs, so it is transient corruption of the
-      *presented frames*, not of the canvas.
-      - **Measured cause: stale present geometry, NOT the scratch bitmap and NOT the XOR path.**
-        In the broken frame the content begins at window **x = 814**, which is the *maximized*
-        4:3 letterbox offset (817); the windowed stage starts at x = 0. So frames drawn during the
-        rest of the animation still use the pre-resize letterbox origin.
-      - **What the "animation" actually is:** `TELCMDS.RET` ends with
-        `<<IF $TGMENU_WIPES$="1">>$>WIPE$RAND(24,2,4)$.FN$` — it picks one of 24 `WIPE*.FN` files
-        **at random**, so the transition differs run to run. Each wipe is a scripted list of
-        region-copy ops (`!|1g…|2C…` per line) operating on a drawing **port** (`!|2s000`, port 0;
-        the port itself is built by `TELPORT.FN`, "full-screen drawing port"). So the wipe reveals
-        the already-drawn new menu by copying regions — which is why every step of it can be wrong
-        and why it takes seconds. Not baud-paced: `RIP_BAUD_EMULATION` (level 3, `e`, `rate_val:4`)
-        exists in the spec but appears **nowhere** in the shipped payload or the INIs.
-      - **0x10027aef — NOT cleanly ruled out (earlier note was too strong).** Hooking it to the
-        pinned stage left the x = 814 offset byte-identical, but the port/scratch surface is
-        allocated *before* the resize, so the hook can only affect surfaces created afterwards.
-        The test therefore cannot separate "wrong idea" from "right idea, applied too late". To
-        settle it, the port would have to be re-created (or re-sized) on WM_SIZE as well.
-      - **Dense sampling (52 frames @ 0.25 s) settles the shape of it:** the frame content changes
-        on essentially every sample for ~13 s after the resize, with the left edge of drawn content
-        pinned at **x = 816 in 51 of 52 samples**; at t = 13.47 s it snaps to x = 0 and is clean.
-        So the animation keeps rendering wrongly for its *entire remaining duration* — this is not
-        a single stuck frame at the moment of the size change.
-      - ⚠ **Therefore "pause across the resize, then resume" is NOT sufficient** — it would have to
-        stay paused for the whole rest of the animation, and there is no animation-complete signal.
-        Worth noting `G_RESIZING` could not be reused as-is anyway: it hangs off
-        WM_ENTERSIZEMOVE/EXITSIZEMOVE and a maximize/restore never goes through those.
-      - ✅ **SETTLED — it is a cached WINDOW-space origin, not stage-space content.** Method: pin
-        the wipe (the randomness is what made every earlier result ambiguous) by replacing the
-        selection line in the **prefix copy** of `TELCMDS.RET` with `$>WIPE19.FN$` — WIPE19 is the
-        longest wipe at 29,217 B / 332 lines vs 782 B / 25 lines for the short ones, a 37× spread,
-        so the resize reliably lands inside it. (Restore the file afterwards; `_original/` is never
-        touched.) Then restore to two different widths and compare where the content edge lands:
-
-        | restore width | trials | content edge | stage-space would predict |
-        |---|---|---|---|
-        | 1280 | 3/3 corrupt | **816** | 816 |
-        | 1700 | 3/3 corrupt | **816** | 1084 (816 × 1700/1280) |
-
-        The edge does **not** move with the destination, so it is not stage/port content — it is
-        the *maximized* 4:3 letterbox origin (817) cached in window space and never refreshed.
-      - ⇒ **Resizing or rescaling the drawing ports will NOT fix this**, and neither will pinning
-        port allocations to the stage. The fix is to refresh/recompute the cached present origin
-        when the window size changes — which points straight at the swallowed-WM_SIZE lead below,
-        and at hooking WM_SYSCOMMAND (SC_RESTORE 0xF120 / SC_MAXIMIZE 0xF030), the one signal that
-        fires for the title-bar button, caption double-click and the system menu alike.
-      - An earlier 8-trial run at 1700 that came back all-clean was **wipe-size luck**, not a
-        geometry effect: with random selection most draws are the 25-line wipes, which finish
-        before the resize can matter. Do not repeat that experiment without pinning the wipe.
-      - **Strong lead — `wndproc_hook` SWALLOWS WM_SIZE.** In the not-dragging path `wmsize` calls
-        `snap43` and then `xor eax,eax / ret 16`: it never tail-jumps the original wndproc
-        (0x407345). So on a maximize/restore — which sends WM_SIZE but *no*
-        WM_ENTERSIZEMOVE/EXITSIZEMOVE — the app's own resize handling never runs, and neither the
-        EXE nor the engine is ever told the window changed. Anything the engine caches from the
-        window (a port allocated off the client rect, a letterbox origin) therefore has no
-        opportunity to refresh, which fits "every wipe frame keeps the pre-resize geometry".
-        ⚠ Swallowing it may well be deliberate — forwarding WM_SIZE could make the engine realloc
-        its canvas, which the pinned-stage design exists to avoid ("avoids losing live content on
-        canvas realloc"). Test forwarding it, but watch for canvas loss.
-        ⚠ **Still true after the full-screen fix**, but note the maximize path changed: `snap43`
-        now returns immediately when `WS_MAXIMIZE` is set (see `DONE.md`), so on a
-        maximize/restore `wmsize` swallows WM_SIZE *and* does no `MoveWindow` — the window keeps
-        the WM's geometry. That removes a size change the old code introduced, but it does not
-        notify the engine either, so this lead is unaffected.
-      - Note a window **move** also raises WM_ENTERSIZEMOVE/EXITSIZEMOVE, so it sets G_RESIZING
-        (presents skipped during the drag) and on release runs `snap43` + `InvalidateRect(NULL)` —
-        i.e. **moving the window forces the full clean repaint and would clear the corruption**.
-        Worth knowing when reproducing by hand: move the window after the resize and the evidence
-        disappears.
-      - Next: find what draws during a transition that does not recompute its geometry — a
-        canvas→window blit path that is neither `present_hook` nor one of the 5 incremental sites
-        already redirected to InvalidateRect.
-      - ⚠ Harness caveats: **the Back button picks a random transition each time**, so comparing
-        the *pattern* of corruption between two single runs proves nothing — compare invariants
-        (the pinned offset) or run many trials. And full-window `get_image` polling is ~5 MB per
-        sample and does perturb timing; sample a thin strip when the timing matters.
-- [ ] **Hand-verify the 0x10027aef hook** (now enabled — Ripscrip.dll md5 `210b5575`). It was the
-      last undecided `GetClientRect` site; the other nine are settled (four hooked, five correct
-      as-is — see `research/reverse-engineering.md`, "the GetClientRect audit"). fn 0x10027a90 was
-      converting a stage-space rect to 640×350 virtual units by dividing by the *real client*
-      (`w*640/clientW`, `h*350/clientH`) and allocating the scratch bitmap from that, so it
-      under-allocated at every size except 1280×960 (~2.7× too small maximized at 3440 wide).
-      - ⚠ **Machine checks cannot cover this one** — synthetic XTEST input does not reach the
-        engine (pointer moves, but a hover over a menu button renders a pixel-identical frame), so
-        no rollover hint and no clicks. The automated checks only confirm it changes nothing
-        elsewhere: 1280 menu, maximized, and the 800×600 small-display render are all
-        pixel-identical to the 4-hook build.
-      - **Test by hand:** Demos → Commands → Buttons, **windowed and maximized** — the page should
-        render and the wipe transition back should look right at both sizes.
-      - To back it out: drop `(0x10027aef, "scratch-surface")` from the redirect list in
-        `_transform/scripts/patch_ripscrip.py` and rebuild.
-      - This does **not** fix the transition-corruption bug above; that is a separate defect.
 
 - [ ] **Input should go to an open modal, not to the RIPtel window behind it.** With an
       engine-raised message box up, keystrokes / clicks / focus in the main window still interact
@@ -234,17 +136,27 @@ has to deal with it separately (there is nothing in the template to scale).
 - [ ] Finalize `PATCH.md` (end-user changelog) — already at repo root; confirm it reflects the shipped build.
 - [ ] **Build the installer.** The script is written and reviewable —
       `_transform/installer/riptel.nsi` (NSIS, per-user `%LOCALAPPDATA%\Programs\RIPtel`,
-      `RequestExecutionLevel user`, HKCU only): payload from `temp/staged/`, INI seeding with
-      `{INSTALLDIR}` resolved into `%LOCALAPPDATA%\VirtualStore\Windows\`, Start-menu shortcuts
+      `RequestExecutionLevel user`, HKCU only): payload from `temp/staged/`, Start-menu shortcuts
       (app, RIPtel Help via winhlp32, **RIPtel Folder → Explorer**, Patch Notes, Uninstall),
       optional desktop shortcut, `telnet://` URL handler under HKCU, Add/Remove Programs entry,
       and an uninstaller. **It has never been compiled or run** — no NSIS toolchain in this
       environment (`makensis` absent; `nsis` is available via `apt` but that needs sudo). To
       finish: install NSIS, `makensis _transform/installer/riptel.nsi`, then
       test install/launch/uninstall in a clean Wine prefix (`freshprefix.sh` shows the shape).
-      Unverified specifics to check on first build: the `${WordReplace}` INI-seeding loop,
-      whether `winhlp32.exe` is present on the target (Windows 7+ ships it only as an optional
-      download — may need a fallback), and that `File /r` picks up the empty `Files\` dir.
+      Unverified specifics to check on first build: whether `winhlp32.exe` is present on the
+      target (Windows 7+ ships it only as an optional download — may need a fallback), and that
+      `File /r` picks up the empty `Files\` dir.
+      - ⚠ **The .nsi still contains the OLD INI handling and must be updated first.** It seeds
+        path-substituted INIs into `%LOCALAPPDATA%\VirtualStore\Windows\` via a `${WordReplace}`
+        loop. That is now **wrong on both counts**: the patched binaries read/write their INIs
+        next to `RIPTEL.EXE` (so nothing belongs in VirtualStore or `%WINDIR%`), and writing
+        `Path` / `DownloadDir` / `UploadDir` / `DLLPATH` at all would **re-pin the install** and
+        break if the user moves the folder — the same failure that produced
+        "Can't open help file MESSAGES.HLP" during testing. Drop the seeding loop entirely and
+        ship the INIs the way `./run/portable` does (location keys stripped); see
+        `research/install-findings.md` §7.1's superseding note and `run/portable` itself.
+      - Since the app is now fully portable, consider whether the installer is even the primary
+        deliverable, or whether the zip of `temp/riptel/` is.
 - [ ] **Build the distribution zip** — probably `run/dist`, alongside `run/stage`. Contents: 1. the generated installer (`temp/RIPtel-<VERSION>-setup.exe`) 2. `_transform/both/*` — license.txt, license.original.txt (these ship **both** here and inside
       `<INSTALLDIR>`, which is what `both/` means) 3. `_transform/outer/*` — files that ship **only** beside the installer and are never
       installed (currently empty; readme/FILE_ID.DIZ-style files would go here)
@@ -430,3 +342,92 @@ as a value "in the wild" before it is.
       9. The grayscale-JPEG corruption and the flag-2 palette commit both reproduce on **100%
          stock binaries**.
 - [ ] **Make repository public** - Make the `bbs-land/riptel-reconstructed` project public.
+
+
+## Deferred Bugs
+
+The following bugs are deferred and may or may not be dealt with at a later date and time.  They are 
+not high priority.
+
+- [ ] **Resizing during a transition animation corrupts the canvas.** Repro (automated, reliable —
+      `scratchpad/repro.py`, no connection needed, demos are local): maximize → Demos → Commands →
+      Buttons (wait for the full render) → click Back (top-right, yellow) → un-maximize 500 ms
+      later. 1 s after the resize the canvas shows the Buttons page and the Commands page
+      composited at the wrong scale with a large black region. It **self-heals** ~10 s later once
+      the transition finishes and a full present runs, so it is transient corruption of the
+      *presented frames*, not of the canvas.
+      - **Measured cause: stale present geometry, NOT the scratch bitmap and NOT the XOR path.**
+        In the broken frame the content begins at window **x = 814**, which is the *maximized*
+        4:3 letterbox offset (817); the windowed stage starts at x = 0. So frames drawn during the
+        rest of the animation still use the pre-resize letterbox origin.
+      - **What the "animation" actually is:** `TELCMDS.RET` ends with
+        `<<IF $TGMENU_WIPES$="1">>$>WIPE$RAND(24,2,4)$.FN$` — it picks one of 24 `WIPE*.FN` files
+        **at random**, so the transition differs run to run. Each wipe is a scripted list of
+        region-copy ops (`!|1g…|2C…` per line) operating on a drawing **port** (`!|2s000`, port 0;
+        the port itself is built by `TELPORT.FN`, "full-screen drawing port"). So the wipe reveals
+        the already-drawn new menu by copying regions — which is why every step of it can be wrong
+        and why it takes seconds. Not baud-paced: `RIP_BAUD_EMULATION` (level 3, `e`, `rate_val:4`)
+        exists in the spec but appears **nowhere** in the shipped payload or the INIs.
+      - **0x10027aef — NOT cleanly ruled out (earlier note was too strong).** Hooking it to the
+        pinned stage left the x = 814 offset byte-identical, but the port/scratch surface is
+        allocated *before* the resize, so the hook can only affect surfaces created afterwards.
+        The test therefore cannot separate "wrong idea" from "right idea, applied too late". To
+        settle it, the port would have to be re-created (or re-sized) on WM_SIZE as well.
+      - **Dense sampling (52 frames @ 0.25 s) settles the shape of it:** the frame content changes
+        on essentially every sample for ~13 s after the resize, with the left edge of drawn content
+        pinned at **x = 816 in 51 of 52 samples**; at t = 13.47 s it snaps to x = 0 and is clean.
+        So the animation keeps rendering wrongly for its *entire remaining duration* — this is not
+        a single stuck frame at the moment of the size change.
+      - ⚠ **Therefore "pause across the resize, then resume" is NOT sufficient** — it would have to
+        stay paused for the whole rest of the animation, and there is no animation-complete signal.
+        Worth noting `G_RESIZING` could not be reused as-is anyway: it hangs off
+        WM_ENTERSIZEMOVE/EXITSIZEMOVE and a maximize/restore never goes through those.
+      - ✅ **SETTLED — it is a cached WINDOW-space origin, not stage-space content.** Method: pin
+        the wipe (the randomness is what made every earlier result ambiguous) by replacing the
+        selection line in the **prefix copy** of `TELCMDS.RET` with `$>WIPE19.FN$` — WIPE19 is the
+        longest wipe at 29,217 B / 332 lines vs 782 B / 25 lines for the short ones, a 37× spread,
+        so the resize reliably lands inside it. (Restore the file afterwards; `_original/` is never
+        touched.) Then restore to two different widths and compare where the content edge lands:
+
+        | restore width | trials | content edge | stage-space would predict |
+        |---|---|---|---|
+        | 1280 | 3/3 corrupt | **816** | 816 |
+        | 1700 | 3/3 corrupt | **816** | 1084 (816 × 1700/1280) |
+
+        The edge does **not** move with the destination, so it is not stage/port content — it is
+        the *maximized* 4:3 letterbox origin (817) cached in window space and never refreshed.
+      - ⇒ **Resizing or rescaling the drawing ports will NOT fix this**, and neither will pinning
+        port allocations to the stage. The fix is to refresh/recompute the cached present origin
+        when the window size changes — which points straight at the swallowed-WM_SIZE lead below,
+        and at hooking WM_SYSCOMMAND (SC_RESTORE 0xF120 / SC_MAXIMIZE 0xF030), the one signal that
+        fires for the title-bar button, caption double-click and the system menu alike.
+      - An earlier 8-trial run at 1700 that came back all-clean was **wipe-size luck**, not a
+        geometry effect: with random selection most draws are the 25-line wipes, which finish
+        before the resize can matter. Do not repeat that experiment without pinning the wipe.
+      - **Strong lead — `wndproc_hook` SWALLOWS WM_SIZE.** In the not-dragging path `wmsize` calls
+        `snap43` and then `xor eax,eax / ret 16`: it never tail-jumps the original wndproc
+        (0x407345). So on a maximize/restore — which sends WM_SIZE but *no*
+        WM_ENTERSIZEMOVE/EXITSIZEMOVE — the app's own resize handling never runs, and neither the
+        EXE nor the engine is ever told the window changed. Anything the engine caches from the
+        window (a port allocated off the client rect, a letterbox origin) therefore has no
+        opportunity to refresh, which fits "every wipe frame keeps the pre-resize geometry".
+        ⚠ Swallowing it may well be deliberate — forwarding WM_SIZE could make the engine realloc
+        its canvas, which the pinned-stage design exists to avoid ("avoids losing live content on
+        canvas realloc"). Test forwarding it, but watch for canvas loss.
+        ⚠ **Still true after the full-screen fix**, but note the maximize path changed: `snap43`
+        now returns immediately when `WS_MAXIMIZE` is set (see `DONE.md`), so on a
+        maximize/restore `wmsize` swallows WM_SIZE *and* does no `MoveWindow` — the window keeps
+        the WM's geometry. That removes a size change the old code introduced, but it does not
+        notify the engine either, so this lead is unaffected.
+      - Note a window **move** also raises WM_ENTERSIZEMOVE/EXITSIZEMOVE, so it sets G_RESIZING
+        (presents skipped during the drag) and on release runs `snap43` + `InvalidateRect(NULL)` —
+        i.e. **moving the window forces the full clean repaint and would clear the corruption**.
+        Worth knowing when reproducing by hand: move the window after the resize and the evidence
+        disappears.
+      - Next: find what draws during a transition that does not recompute its geometry — a
+        canvas→window blit path that is neither `present_hook` nor one of the 5 incremental sites
+        already redirected to InvalidateRect.
+      - ⚠ Harness caveats: **the Back button picks a random transition each time**, so comparing
+        the *pattern* of corruption between two single runs proves nothing — compare invariants
+        (the pinned offset) or run many trials. And full-window `get_image` polling is ~5 MB per
+        sample and does perturb timing; sample a thin strip when the timing matters.

@@ -94,6 +94,37 @@ but not zipped; `outer/` is the mirror case — zipped but never staged.
 `MUI_PAGE_LICENSE`) and `license.original.txt` (the stock TeleGrafix EULA). Filenames in the overlays
 are shipped verbatim — there is no rename map, so name the source file what it should ship as.
 
+## The portable copy — `./run/portable` -> `temp/riptel/`
+
+`temp/staged/` is the *installed payload*; `temp/riptel/` is that payload turned into something a
+user can unzip and run. `./run/portable` builds it (it runs `./run/stage` first, so it is always
+current) and differs from `temp/staged/` in exactly two ways — verified by `diff` of the file
+lists, everything else byte-identical:
+
+1. **`RIPTEL.INI` -> `RIPtel.ini`** — ship the spelling the EXE writes (see the filename-case trap).
+2. **`INSTALL.txt` added.**
+
+...plus one content change: the **location keys are stripped** — `[setup] Path`, `DownloadDir`,
+`UploadDir` and `[PATHS] DLLPATH`. There is deliberately **no `{INSTALLDIR}` substitution**; the
+point is that no shipped file names a directory at all, so the folder runs from anywhere and
+survives being moved.
+
+⚠ **Do not "helpfully" put those keys back.** An explicit key BEATS the runtime default, so a
+packaged `Path=C:\RIPtel` re-pins the install: moving the folder then fails with
+*"Can't open help file MESSAGES.HLP"*. Measured — that is exactly how it failed at
+`C:\Apps\RIPtel31`. The script asserts on both a surviving location key and a leftover
+`{INSTALLDIR}` token so this cannot regress silently.
+
+⚠ `_transform/outer/` is **not** in `temp/riptel/`, by design — it ships beside the installer and
+is never installed, same as it is absent from `temp/staged/`.
+
+Verified end-to-end: fresh Win7 prefix, unzipped to `C:\RIPtel`, nothing seeded into `%WINDIR%` —
+launches straight to the menu at 1280×998, render pixel-identical to the baseline, `%WINDIR%`
+still empty afterwards, no `VirtualStore` copy, and the app writes `DownloadDir`/`UploadDir` =
+`<user>\Downloads\` into its own folder. A completely bare install (zero INI files, arbitrary
+path) also starts and reaches "(No Connection)" — with the caveat that `ScreenDisplay` then
+auto-derives mode 3 and the window opens ~313×308 (stock behaviour; the shipped INI sets 0).
+
 ## Build + test (Wine)
 
 ```
@@ -145,6 +176,25 @@ Traps, each of which cost real time:
 
 - ⚠ **Never `pkill -f RIPTEL.EXE`.** The `-f` matches the *agent harness's own* command line and
   kills the session shell. Use `wineserver -k` with `WINEPREFIX` set.
+  ⚠ The same trap applies to **any** `pkill -f` in this repo's workflow — `pkill -f "Xephyr :2"`
+  killed the session shell too. Kill by PID from `pgrep -x`, or use `wineserver -k`.
+- ⚠ **Synthetic mouse input does NOT reach the RIP engine.** XTEST moves the pointer (verified with
+  `query_pointer` — the position really changes) but the engine never reacts: a hover over a menu
+  button renders a **pixel-identical** frame, so there is no rollover hint and clicks do nothing.
+  Keyboard XTEST *does* work (Alt+Enter, dialog Return). Consequence: anything needing in-scene
+  interaction — Demos navigation, button/port-capture paths, the transition wipes — **cannot be
+  driven from this harness** and has to be handed to a human. Do not read "nothing happened" as
+  evidence about the code; check whether the input arrived at all first.
+- ⚠ **Small-screen / fallback-window testing: use a nested X server.** `Xephyr :2 -screen 1024x768`
+  on `:1`, then launch wine with `DISPLAY=:2`. This is what exposed the 0.625× init-scale bug,
+  because `create_stub` only takes its 800×600 fallback when 1280×960 + chrome does not fit. Kill
+  it by PID afterwards (see the `pkill -f` trap above).
+- ⚠ **INI filename case (Wine/Linux only).** RIPTEL.EXE uses **both** `RIPtel.ini` (0x43ea54, the
+  spelling it writes) and `RIPTEL.INI` (0x43f358). On Windows that is one file; on a case-sensitive
+  filesystem two rival files can exist and the app reads whichever matches exactly. Seeding
+  `RIPTEL.INI` while a previous run had already written `RIPtel.ini` gave a stale
+  `ScreenDisplay=3` / `ShowTips=1` and a 313×308 black-canvas window that looked like a rendering
+  bug. Ship/seed exactly one file, named `RIPtel.ini`.
 - ⚠ **The client defers its telnet reply by ~one input event** — probe *n*'s answer arrives in
   probe *n+1*'s read window, so the first probe after connect looks dropped. Drain across probes
   and shift by one, or send one probe per connection. A fixed read window per probe makes a
@@ -628,8 +678,9 @@ full-screen status-line bug and is the first thing to suspect for similar "only 
 maximized" defects. Ten `GetClientRect` (IAT 0x10096644) sites:
 
 ✅ **Audit completed (2026-09-04)** — every site now has a decided verdict, not a guess.
-Four are hooked; five are confirmed correct as-is; one is confirmed wrong but deliberately left
-unhooked pending a test this harness cannot run (see below).
+**Five are hooked; five are confirmed correct as-is.** No site is left undecided — the last one
+(0x10027aef) was hand-verified by the maintainer, since its path is not reachable from this
+harness.
 
 | Site | Role | Verdict |
 |---|---|---|
@@ -637,7 +688,7 @@ unhooked pending a test this harness cannot run (see below).
 | 0x100410fb | fn 0x10040ed0, scalable/RFF font point size = `clientW*72/refW` | **hooked** — was the full-screen status-line bug |
 | 0x100060b4 | `RIP_InstanceInit`, resolution-MODE ladder → `[[inst+0x22]]+0x46` | **hooked** — see below |
 | 0x10006395 | `RIP_InstanceInit`, engine ACTUAL resolution → `[[inst+0xe]]+0x2c/+0x30` | **hooked** — the small-screen 0.625× bug |
-| 0x10027aef | fn 0x10027a90, scratch-surface builder: `w*640/clientW`, `h*350/clientH` → CreateCompatibleBitmap | **hooked** — ⚠ machine-checks pass, hand-verification pending; see below |
+| 0x10027aef | fn 0x10027a90, scratch-surface builder: `w*640/clientW`, `h*350/clientH` → CreateCompatibleBitmap | **hooked** — verified by hand; see below |
 | 0x100034f9, 0x100188a2 | dialog centering: `GetWindowRect(dlg)` + `GetClientRect(parent)` + `ClientToScreen`, `0xFFFF`/`-1` = "centre", then clamp inside the parent | ✅ window space — correct as-is (verified by disassembly) |
 | 0x10012bdd | `CreateRectRgn` from the client → clip region for the **window** DC ([inst+0x62]) | ✅ window space — correct as-is |
 | 0x10005f8b | init: `PatBlt(BLACKNESS)` over the whole window | ✅ window space — correct as-is |
@@ -672,7 +723,7 @@ already the 1280×960 stage while these still read the real window, and nothing 
   37 px — measured, window 800×637 for an 800×600 client), so actual-H was 961 against a 960 stage.
   Not visible (the 1280 menu render is pixel-identical before and after), but now consistent.
 
-### 0x10027aef — hooked; hand-verification still pending
+### 0x10027aef — hooked and verified
 
 fn 0x10027a90 (callers 0x10027a65, 0x10046b8e) converts a rect into 640×350 virtual units —
 `w*640/clientW` and `h*350/clientH`, the ×350 being the `lea/shl/sub` chain at
@@ -695,8 +746,9 @@ machine checks *do* establish is only that it changes nothing elsewhere:
 | 800×600 client on a 1024×768 Xephyr display, full-frame compare | **pixel-identical** |
 
 That is expected: at a 1280×960 client the hook only moves the divisor 961 → 960, so it can only
-show up where the client is *not* the stage — i.e. maximized, in the port-capture path. It must be
-exercised by hand: **Demos → Commands → Buttons, windowed and maximized.**
+show up where the client is *not* the stage — i.e. maximized, in the port-capture path.
+✅ **Exercised by hand and confirmed good** (maintainer, Demos → Commands → Buttons plus the wipe
+transition). The audit is therefore closed with no undecided site: five hooked, five correct-as-is.
 
 (Hooking it does **not** fix the "resize during a transition corrupts the canvas" bug — a separate
 open defect. Do not read a passing transition test as fixing that one.)

@@ -249,6 +249,24 @@ Notes:
 
 ### 7.1 The INI location problem (primary driver for relocating the app)
 
+> ⚠ **SUPERSEDED (2026-09-04) — this is now fixed in the binary.** Everything below describes the
+> *stock* behaviour and the decision taken before the patch existed; keep it for the analysis, but
+> the conclusion no longer holds. The patched build resolves both INIs **next to `RIPTEL.EXE`**:
+> `patch_riptel.py` / `patch_ripscrip.py` wrap `GetPrivateProfileStringA` / `GetPrivateProfileIntA`
+> / `WritePrivateProfileStringA` and rewrite `lpFileName` to `<dir of RIPTEL.EXE>\<name>`, built at
+> runtime from `GetModuleFileNameA(NULL, ...)` — which is exactly the "far more invasive" option
+> rejected below, and it turned out to be contained (three small stdcall stubs per binary plus
+> call-site redirects). `[setup] Path`, `DownloadDir`/`UploadDir` and `[PATHS] DLLPATH` now default
+> to the install directory and the user's Downloads folder as well.
+>
+> **Consequences for the installer:** it no longer needs to seed anything into `%WINDIR%` **or**
+> `%LocalAppData%\VirtualStore\Windows\`, and it must **not** write `Path` / `DownloadDir` /
+> `UploadDir` / `DLLPATH` into the shipped INI — an explicit key beats the runtime default and
+> re-pins the install to one directory. `VirtualStore` is no longer involved at all (verified:
+> `%WINDIR%` stays empty and no VirtualStore copy appears after a full run).
+> The "do not add a manifest" advice below is now moot for the INIs, though still harmless.
+> Full detail: `research/reverse-engineering.md`, the profile-API wrapper section.
+
 `RIPTEL.EXE` and `Ripscrip.dll` both call `GetPrivateProfileString`/`WritePrivateProfileString`
 with the bare names `RIPTEL.INI` and `RIPSCRIP.INI`, so Windows resolves them to `%WINDIR%`.
 Writing there requires administrator rights on any modern Windows.
@@ -279,7 +297,9 @@ app read `[setup] Path` from the seeded INI, found `MESSAGES.HLP`, and connected
 Rejected alternatives, for the record:
 - **External manifest** (`RIPTEL.EXE.manifest`, `asInvoker`) — adding *any* manifest **disables**
   virtualization, which would break the INI writes it depends on. Do not add one.
-- **Binary-patch to app-dir path** — not statically expressible (see above).
+- **Binary-patch to app-dir path** — not *statically* expressible (see above). ⚠ This was
+  later **implemented dynamically** and is the shipped behaviour; see the superseding note at
+  the top of this section.
 
 ### 7.2 DLL placement
 

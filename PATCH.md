@@ -10,11 +10,11 @@ original binaries.
 
 | File | Original MD5 | Patched MD5 | What changed |
 |------|--------------|-------------|--------------|
-| `RIPTEL.EXE`   | `3e343f33…` | `10002430…` | registration, time-bomb, windowed launch, nag, dialogs, license text, telnet fixes, mouse-pointer size |
-| `Ripscrip.dll` | `bade8b1f…` | `9348d0ca…` | smooth scaling, mouse-pointer size, frame pacing, 80×25 text, font-scale + edge fixes |
+| `RIPTEL.EXE`   | `3e343f33…` | `a9cfc5fa…` | registration, time-bomb, windowed launch, nag, dialogs, license text, telnet fixes, mouse-pointer size, portable settings, no startup licence/tips screens, default folders |
+| `Ripscrip.dll` | `bade8b1f…` | `4c121fa5…` | smooth scaling, mouse-pointer size, frame pacing, 80×25 text, font-scale + edge fixes, portable settings, stage-space fixes |
 | `Ctl3d32.dll`  | (v2.31)     | `656243be…` | loads from the app folder instead of the Windows system dir |
 
-`RIPTEL.INI` / `RIPSCRIP.INI` and `riptel.pho` are shipped pre-seeded (see below);
+`RIPtel.ini` / `RIPSCRIP.INI` and `riptel.pho` are shipped pre-seeded (see below);
 they are data files, not code patches. The 25 `ICONS\WIPE*.FN` screen-transition scripts are
 also shipped modified — see "Screen transitions" below; they are content, not code.
 
