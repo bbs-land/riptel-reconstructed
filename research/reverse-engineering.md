@@ -94,29 +94,42 @@ but not zipped; `outer/` is the mirror case — zipped but never staged.
 `MUI_PAGE_LICENSE`) and `license.original.txt` (the stock TeleGrafix EULA). Filenames in the overlays
 are shipped verbatim — there is no rename map, so name the source file what it should ship as.
 
-## The portable copy — `./run/portable` -> `temp/riptel/`
+⚠ **`FONTS/RIPscrip.maf` is GENERATED, not copied.** `stage.py` step 2b runs
+`_transform/scripts/make_maf.py`, which rebuilds the MicroANSI container with an added
+**1280×960** resolution (the 640×480 set pixel-doubled — exact and lossless for 1bpp). It is the
+only payload file that is not byte-exact from `_original/`. Required by the whitelist patch above;
+see [`fonts.md`](fonts.md).
 
-`temp/staged/` is the *installed payload*; `temp/riptel/` is that payload turned into something a
-user can unzip and run. `./run/portable` builds it (it runs `./run/stage` first, so it is always
-current) and differs from `temp/staged/` in exactly two ways — verified by `diff` of the file
-lists, everything else byte-identical:
+## The shipped payload is portable — `./run/stage` -> `temp/staged/`
 
-1. **`RIPTEL.INI` -> `RIPtel.ini`** — ship the spelling the EXE writes (see the filename-case trap).
-2. **`INSTALL.txt` added.**
+There is **one** payload. `./run/stage` produces it and it is already the ready-to-run form: the
+folder runs from anywhere, survives being moved, and writes nothing outside itself. (Until
+2026-09-07 a second script, `./run/portable`, post-processed `temp/staged/` into a second tree;
+its three outputs now live in `_transform/inner/` and the two trees were byte-identical, so it
+was removed.)
 
-...plus one content change: the **location keys are stripped** — `[setup] Path`, `DownloadDir`,
-`UploadDir` and `[PATHS] DLLPATH`. There is deliberately **no `{INSTALLDIR}` substitution**; the
-point is that no shipped file names a directory at all, so the folder runs from anywhere and
-survives being moved.
+What makes it portable, and where each piece comes from:
+
+1. **`_transform/inner/RIPtel.ini`** — ships the spelling the EXE *writes*. The stock
+   `RIPTEL.INI` is in `stage.py`'s `SKIP` and never copied: the EXE uses both spellings
+   internally, which is one file on Windows but two rival files on a case-sensitive filesystem,
+   and the app reads whichever matches exactly (see the filename-case trap).
+2. **`_transform/inner/RIPSCRIP.INI`** — overrides the stock template.
+3. **`_transform/inner/INSTALL.txt`** — added by the overlay.
+
+Both INIs ship with the **location keys stripped** — `[setup] Path`, `DownloadDir`, `UploadDir`
+and `[PATHS] DLLPATH`. There is deliberately **no `{INSTALLDIR}` substitution**; the point is that
+no shipped file names a directory at all.
 
 ⚠ **Do not "helpfully" put those keys back.** An explicit key BEATS the runtime default, so a
 packaged `Path=C:\RIPtel` re-pins the install: moving the folder then fails with
 *"Can't open help file MESSAGES.HLP"*. Measured — that is exactly how it failed at
-`C:\Apps\RIPtel31`. The script asserts on both a surviving location key and a leftover
-`{INSTALLDIR}` token so this cannot regress silently.
+`C:\Apps\RIPtel31`. `stage.py` step 6 asserts on a surviving location key, a leftover
+`{INSTALLDIR}` token, a shipped `RIPTEL.INI`, and the three `inner/` files being present, so none
+of this can regress silently.
 
-⚠ `_transform/outer/` is **not** in `temp/riptel/`, by design — it ships beside the installer and
-is never installed, same as it is absent from `temp/staged/`.
+⚠ `_transform/outer/` is **not** in `temp/staged/`, by design — it ships beside the installer and
+is never installed.
 
 Verified end-to-end: fresh Win7 prefix, unzipped to `C:\RIPtel`, nothing seeded into `%WINDIR%` —
 launches straight to the menu at 1280×998, render pixel-identical to the baseline, `%WINDIR%`
@@ -364,7 +377,7 @@ Injected `.patch` section @ VMA **0x495000** (RVA 0x95000, chars 0x60000020):
     followed.
   - ⚠ **The shipped INI must NOT set these keys.** An explicit value beats the default, so a
     packaged `Path=C:\RIPtel` re-pins the install and moving the folder brings back
-    *"Can't open help file MESSAGES.HLP"*. `temp/riptel/`'s INIs deliberately omit `Path`,
+    *"Can't open help file MESSAGES.HLP"*. `temp/staged/`'s INIs deliberately omit `Path`,
     `DownloadDir`, `UploadDir` and `DLLPATH` for exactly this reason.
   - ⚠ With no INI at all the app still starts, but `ScreenDisplay` defaults to `-1` (auto) and it
     derives mode 3 → a ~313x308 window. Stock behaviour, not caused by these patches; the shipped
@@ -587,6 +600,42 @@ Stubs & redirects:
   - `LoadCursorA` has **no size argument**: it returns the cursor at `SM_CXCURSOR`, which scales with DPI on Wine *and* Windows (32@96, 64@192), stretching the 32×32 artwork 2× at 192 DPI. `LoadImageA`'s `cx`/`cy` are **absolute device pixels** — asking for 32 gives 32 at any DPI. No DPI arithmetic is needed or wanted, and no Wine-vs-native detection: verified byte-identical cursors (XFixes md5) at both 96 and 192 DPI.
   - `LR_SHARED` (0x8000) is required: the RIP cursor flips arrow↔pointer on every mouse-field crossing, which otherwise leaks a handle per flip. It is safe **only** because every request uses the same fixed size — the shared cache is keyed by resource, not size. Any runtime-varying size must drop `LR_SHARED` and `DestroyCursor` on replace instead.
   - Not the app's doing: the `riptel` main window class registers **`hCursor = NULL`** (`xor ebx,ebx` @0x409861, WNDCLASS+24 stored @0x409892, RegisterClassA @0x4098ca in RIPTEL.EXE). With no class cursor the app never resets the cursor on plain mouse-move, so an idle/unfocused window shows whatever X inherited (the desktop theme cursor). Only real pointer motion over a mouse field makes the engine call SetCursor — a single `XWarpPointer` does not, which makes naive probing read the desktop cursor and look like "the app sets nothing".
+
+### MicroANSI terminal-font resolution whitelist — 4 immediates
+
+Not a stub; four 2-byte immediates. The engine only loads a bitmap terminal font from
+`FONTS/RIPscrip.maf` for **six hardcoded resolutions**, compared at `0x1004716b`-`0x10047253`.
+`0x10047145` sets `[ebp-0x38] = 1`; `0x10047253` clears it on no match; `0x1004750e`
+(`cmp dword ptr [ebp-0x38], 0 / je`) then **skips the MAF loader call** at `0x10047536`, and
+control falls through to `CreateFontA(..., ANSI_CHARSET, "RIPScrip")` at `0x100476b6` — the
+incomplete TrueType face. `STAGE_W,STAGE_H = 1280,960` matches none of the six, so stock
+behaviour in this build is *always* that fallback.
+
+Fix: repurpose the **exact 640×480 arm**, which the `gcr_hook` display pin makes unreachable
+on its own.
+
+| VMA | file | stock | patched |
+|---|---|---|---|
+| 0x1004716f | 0x04656f | `cmp bx, 0x280` (640) | `0x500` (1280) |
+| 0x10047176 | 0x046576 | `cmp [ebp+0x14], 0x1e0` (480) | `0x3c0` (960) |
+| 0x1004717e | 0x04657e | `mov [ebp-2], 0x280` | `0x500` |
+| 0x10047184 | 0x046584 | `mov [ebp-4], 0x1e0` | `0x3c0` |
+
+⚠ **Half a fix on its own.** It needs the matching 1280×960 entry that
+`_transform/scripts/make_maf.py` adds to the container — otherwise the loader finds no match and
+falls back exactly as before (measured: 67,073 px difference). Conversely the container alone does
+nothing, because at a non-whitelisted resolution the engine never opens the file at all
+(`WINEDEBUG=+file`: no `CreateFileW`, only `FindNextFile` enumeration).
+
+⚠ **Do not "fix" this at `CreateFontA`.** Both `CreateFontA(..., "RIPScrip")` sites patched to
+`OEM_CHARSET` change **zero pixels** — `0x100476b6`/file `0x046aa1` (ANSI) and
+`0x100487fa`/file `0x047be4` (SYMBOL). They are the fallback, reached only after the real path
+already failed. Full story: [`cp437-terminal-font.md`](cp437-terminal-font.md); font-system
+overview: [`fonts.md`](fonts.md).
+
+- MAF loader `0x1002d744` — builds `"%s\\FONTS\\%s"` (`0x100790f8`) + `"RIPSCRIP.MAF"`
+  (`0x1007f234`, the only standalone occurrence; the other 11 are tails of error strings).
+  Its own gate `cmp word ptr [ebp+0x14], 5` is the **font index 0-4**, not a resolution.
 
 ## `$COLORS$` 32-bit overflow (Ripscrip.dll) — patch N
 

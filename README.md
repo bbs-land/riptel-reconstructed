@@ -12,7 +12,8 @@ Note: this is a work in active progress... not accepting any PRs or issues curre
 
 Reverse-engineered, modernized build of **RIPtel 3.1 Visual Telnet** (a 1997 RIPscrip
 BBS client) — source-free binary patches to run it on Windows 7+ / high-DPI: registration
-and eval time-bomb removed, windowed/resizable, DPI-aware, smooth RIP scaling.
+and eval time-bomb removed, windowed/resizable, DPI-aware, smooth RIP scaling, correct
+CP437 terminal text, and fully portable (unzip and run — nothing written outside the folder).
 
 ## Why this exists (and what is out of scope)
 
@@ -54,13 +55,13 @@ git lfs pull
 | Path                  | What                                                                                                                   |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `_original/`          | **DO NOT TOUCH** — pristine inputs: `files/` (payload the patchers read) + `installer/` (original Wise installer).     |
-| `_transform/scripts/` | Canonical patchers `patch_riptel.py` / `patch_ripscrip.py` (need `keystone-engine`). Source of truth for every change. |
-| `research/`           | Durable RE record: `reverse-engineering.md` (patches, addresses, build+test) and `install-findings.md`.                |
+| `_transform/scripts/` | Canonical patchers `patch_riptel.py` / `patch_ripscrip.py` (need `keystone-engine`) plus `make_maf.py`, which regenerates the terminal-font container. Source of truth for every change. |
+| `research/`           | Durable RE record: `reverse-engineering.md` (patches, addresses, build+test), `install-findings.md`, `fonts.md` (which font file draws which half of the display — read before touching anything font-related), `cp437-terminal-font.md`, `modal-windows.md`. |
 | `PATCH.md`            | End-user changelog (plain language).                                                                                   |
 | `TODO.md` / `DONE.md` | Open / completed tasks.                                                                                                |
-| `_transform/inner/`   | Overlay shipped inside `<INSTALLDIR>` only — `readme.txt` and the paced `ICONS/WIPE*.FN`. Applied last, so it wins.    |
+| `_transform/inner/`   | Overlay shipped inside `<INSTALLDIR>` only — `readme.txt`, `INSTALL.txt`, the portable `RIPtel.ini` / `RIPSCRIP.INI`, and the paced `ICONS/WIPE*.FN`. Applied last, so it wins. |
 | `_transform/both/`    | Overlay shipped both in the zip and inside `<INSTALLDIR>` (`license.txt`, `license.original.txt`).                     |
-| `temp/`               | Build output (e.g. `temp/staged/`). **Git-ignored.**                                                                   |
+| `temp/`               | Build output — `temp/staged/` is the one payload, already portable. **Git-ignored.**                                   |
 
 ## Build
 

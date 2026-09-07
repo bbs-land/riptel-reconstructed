@@ -10,8 +10,8 @@ original binaries.
 
 | File | Original MD5 | Patched MD5 | What changed |
 |------|--------------|-------------|--------------|
-| `RIPTEL.EXE`   | `3e343f33…` | `a5031238…` | registration, time-bomb, windowed launch, nag, dialogs, license text, telnet fixes, mouse-pointer size, portable settings, no startup licence/tips screens, default folders, app-local terminal font |
-| `Ripscrip.dll` | `bade8b1f…` | `4c121fa5…` | smooth scaling, mouse-pointer size, frame pacing, 80×25 text, font-scale + edge fixes, portable settings, stage-space fixes |
+| `RIPTEL.EXE`   | `3e343f33…` | `a5031238…` | registration, time-bomb, windowed launch, nag, dialogs, license text, telnet fixes, mouse-pointer size, portable settings, no startup licence/tips screens, default folders |
+| `Ripscrip.dll` | `bade8b1f…` | `8c74f023…` | smooth scaling, mouse-pointer size, frame pacing, 80×25 text, font-scale + edge fixes, portable settings, stage-space fixes, CP437 terminal font |
 | `Ctl3d32.dll`  | (v2.31)     | `656243be…` | loads from the app folder instead of the Windows system dir |
 
 `RIPtel.ini` / `RIPSCRIP.INI` and `riptel.pho` are shipped pre-seeded (see below);
@@ -124,17 +124,23 @@ also shipped modified — see "Screen transitions" below; they are content, not 
 
 ## Terminal
 
-- **Correct IBM/DOS characters in the terminal (CP437).** Box drawing, block shading and the
-  accented and Greek letters in the upper half of the character set were coming out as the wrong
-  symbols — the classic ANSI art that BBSes send drew as accented Western European letters
-  instead of lines and blocks. The program's own display font is now loaded straight from the
-  RIPtel folder, so the characters map correctly. Nothing is copied into the Windows folder and
-  nothing is added to the registry, so this still works from a folder you just unzipped, with no
-  administrator rights.
-  - Known remaining gap: the shipped TrueType font has no artwork for the smiley/card-suit/arrow
-    characters (codes 1–31), the house symbol (127), and a few others, so those still show as
-    empty boxes. The complete set does ship with the program (`FONTS\RIPscrip.maf`), but the
-    program does not currently read the terminal text from it.
+- **The terminal character set (CP437) at this version's fixed display size.** This build pins
+  the drawing area to a fixed 1280×960 and scales that to whatever size the window is, which is
+  what keeps everything consistent as you resize. The original only carried its IBM/DOS terminal
+  font at a handful of 1990s screen sizes — 640×480, 800×600, 1024×768 and near-neighbours — and
+  1280×960 is not one of them, so the terminal fell back to an incomplete outline font: box
+  drawing and block shading came out as accented Western European letters, and the symbols at
+  codes 1–31 did not draw at all.
+  - The terminal now uses a **640×480 font set drawn at exactly double size**, which fits
+    1280×960 precisely. Being an exact 2× of the original artwork it is pixel-clean rather than
+    resampled, and the shapes are the authentic 1997 ones — the whole set works, including the
+    smileys, card suits, arrows and musical notes at codes 1–31 that text-mode BBS door games use
+    for cards and menus, and the house symbol at 127.
+  - **Trade-off worth knowing:** because it is a doubled 640×480 font rather than one of the
+    in-between sets, the text is chunkier than the 800×600 or 1024×768 fonts would look at a
+    similar size — those would give finer detail. The doubled set was chosen for consistency: it
+    matches the fixed drawing area exactly, so text stays stable and predictable at every window
+    size instead of shifting character shapes as the window changes.
 
 - **The text terminal is now 80×25 instead of 80×24.** The engine's built-in geometry reserved
   the bottom text line for an on-screen status bar that this version never draws, so a row of

@@ -1,1 +1,10 @@
-TODO
+ _____ _____ _____ _       _  
+| __  |     |  _  | |_ ___| |  RIPtel 3.1
+|    -|-   -|   __|  _| -_| | Visual Telnet
+|__|__|_____|__|  |_| |___|_| _____________
+Patched for modern Windows 7+ and Wine:
+DPI-aware resizable window, smooth RIP
+scaling, true CP437 80x25 terminal, and
+telnet fixes.  A faithful RIPscrip 2/3
+reference client for telnet BBS systems
+and for testing RIP implementations.

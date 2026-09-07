@@ -8,58 +8,18 @@ Entries prefixed **DEFERRED** are decided-not-to-do-now, kept for the evidence r
 per `README.md`, behaviour that only misbehaves under Wine and is fine on native Windows is not
 patched. The bar is "usable as a RIPscrip 2/3 reference", not "fix every 1997 defect".
 
-Current build: **RIPTEL.EXE** md5 `a9cfc5fa` + **Ripscrip.dll** md5 `4c121fa5`, built by the
-patcher scripts from `_original/files/`. `temp/staged/` is current (`./run/stage`) and carries
-the paced wipes from `_transform/inner/ICONS/`. `temp/riptel/` is the ready-to-run portable copy of the
-same payload, built by `./run/portable` — no installer, no `%WINDIR%` step, and no directory named
-in any shipped file (see `research/reverse-engineering.md`, "The portable copy"). ⚠ The frame-pacing work in these two binaries is **not yet
+Current build: **RIPTEL.EXE** md5 `a5031238` + **Ripscrip.dll** md5 `8c74f023`, built by the
+patcher scripts from `_original/files/`. `FONTS/RIPscrip.maf` is also generated now
+(`_transform/scripts/make_maf.py`, run from `stage.py`) — it is no longer a verbatim copy. `temp/staged/` is current (`./run/stage`) and carries
+the paced wipes from `_transform/inner/ICONS/`. **There is one payload and it is already portable**
+— no `%WINDIR%` step and no directory named in any shipped file; the INIs and `INSTALL.txt` come
+from `_transform/inner/` and `stage.py` asserts the guard rails every build (see
+`research/reverse-engineering.md`, "The shipped payload is portable"). `run/portable` was removed
+2026-09-07 once its outputs moved into the overlay and the two trees were byte-identical. ⚠ The frame-pacing work in these two binaries is **not yet
 verified by measurement** — see Performance below before committing them. The **installer** version comes from `version.json`;
 nothing inside the binaries does (see Versioning).
 
 ## Bugs
-
-- [x] **Terminal renders CP1252 instead of CP437 — the portable copy never registers
-      `Ripscrip.ttf`.** FIXED — `load_font` in `patch_riptel.py` calls
-      `AddFontResourceExA(<exe dir>\Ripscrip.ttf, FR_PRIVATE, 0)`. Verified with `%WINDIR%\Fonts`
-      empty and no registry entry: the character grid is **pixel-identical** (0 px) to the
-      font-installed render, vs 22,277 px against the broken one. Move to DONE.md.
-      Superseded detail below kept until then. DigitalMan's report, confirmed; **not** a Synchronet detection bug.
-      Full evidence, format notes and the ruled-out paths: `research/cp437-terminal-font.md`.
-      Probe: `research/assets/tncp437.py` (local listener + browser reference).
-      - **Cause.** Neither binary calls `AddFontResourceA`, so `Ripscrip.ttf` must be
-        **system-registered**; shipping it in the program folder does nothing. The original
-        Wise installer registered it (`%WINDIR%\Fonts` + `HKLM\…\CurrentVersion\Fonts` ->
-        `ripscrip`, see `install-findings.md` §5/§7.5). `run/portable` does not, and
-        `INSTALL.txt` says "nothing to register" — so **we introduced this**.
-      - **Measured, single variable** (same INIs, unpatched DLL): font unregistered ->
-        `0xE0`-`0xFF` render `à á â …`; registered -> `α ß Γ …`. **40,871 px** differ.
-      - **Fix direction.** Per-user registration needs no elevation on Win10 1809+:
-        copy to `%LocalAppData%\Microsoft\Windows\Fonts` + `HKCU\…\CurrentVersion\Fonts`
-        (`install-findings.md` §7.5). But that is **not portable** — it writes outside the
-        folder, which is the one thing the portable build promises not to do. Decide between:
-        a first-run registration step, `AddFontResourceExA(…, FR_PRIVATE)` injected into the
-        patcher (app-local, nothing written outside the folder — probably the right answer for
-        a portable build), or documenting the manual install. Whatever is chosen, `INSTALL.txt`
-        and `PATCH.md` must stop claiming there is nothing to register.
-      - ⚠ **Do not reach for the GDI charset argument.** Both `CreateFontA(…, "RIPScrip")`
-        sites were patched to `OEM_CHARSET` and changed **zero pixels** (md5-identical
-        screenshots): `0x100476b6` / file `0x046aa1` (`ANSI_CHARSET`) and `0x100487fa` /
-        file `0x047be4` (`SYMBOL_CHARSET`). Wine derives the code page from the *resolved*
-        font, not the request.
-
-- [ ] **Terminal glyphs missing even with the font registered — the app uses the wrong font
-      file.** `FONTS/RIPscrip.maf` (MicroANSI bitmap, 30 fonts) contains a **complete and
-      correct** CP437 set, control range included, with `τ`/`φ` in the right cells. The
-      TrueType font that actually renders has **no outlines** for `0x01`-`0x13`, `0x16`-`0x1F`,
-      `0x7F`, `0x9E`, `0xA9`, `0xB0`-`0xDF` and most of `0xE0`-`0xFE`; `0xE7` comes out `ç`
-      (want `τ`) and `0xED` comes out `ø` (want `φ`). The box drawing appears anyway, from a
-      fallback face — which is why its vertical metrics do not match the surrounding text.
-      - Not yet traced: which path selects the TTF over the MAF, and whether the MAF is used
-        at all in 3.1. Leads: `ripDefaultAnsiFont`, `ripCacheAnsiFonts`, `ripAnsiEmulation`,
-        the "Illegal character set" switch default at `0x1001795a`, and RIPTEL.EXE's
-        `RIP_GetFontData` import.
-      - Worth doing for a **reference** implementation: the terminal side is exactly the kind
-        of behaviour this build exists to compare against.
 
 - [ ] **Give the un-owned popup windows a real owner (and the dialog window type).** Small,
       contained, and worth doing on its own merits: an un-owned top-level popup is wrong regardless
@@ -235,10 +195,10 @@ has to deal with it separately (there is nothing in the template to scale).
         `Path` / `DownloadDir` / `UploadDir` / `DLLPATH` at all would **re-pin the install** and
         break if the user moves the folder — the same failure that produced
         "Can't open help file MESSAGES.HLP" during testing. Drop the seeding loop entirely and
-        ship the INIs the way `./run/portable` does (location keys stripped); see
-        `research/install-findings.md` §7.1's superseding note and `run/portable` itself.
-      - Since the app is now fully portable, consider whether the installer is even the primary
-        deliverable, or whether the zip of `temp/riptel/` is.
+        ship the INIs as `_transform/inner/` already provides them (location keys stripped); see
+        `research/install-findings.md` §7.1's superseding note.
+      - The installer will install the portable payload as-is (maintainer's call, 2026-09-07) —
+        `temp/staged/` is what it packages, unchanged.
 - [ ] **Build the distribution zip** — probably `run/dist`, alongside `run/stage`. Contents: 1. the generated installer (`temp/RIPtel-<VERSION>-setup.exe`) 2. `_transform/both/*` — license.txt, license.original.txt (these ship **both** here and inside
       `<INSTALLDIR>`, which is what `both/` means) 3. `_transform/outer/*` — files that ship **only** beside the installer and are never
       installed (currently empty; readme/FILE_ID.DIZ-style files would go here)
@@ -519,8 +479,10 @@ not high priority.
 From DigitalMan:
 
 - [x] DigitalMan: that riptel doesn't seem to be rendering CP437 chars correctly.
-      **Confirmed, diagnosed, two bugs — see Bugs above and `research/cp437-terminal-font.md`.**
-      Not a Synchronet detection bug; reproduces against a local listener with no BBS involved.
+      **Confirmed and FIXED** — see `DONE.md` "Terminal / CP437 character set" and
+      `research/cp437-terminal-font.md`. Not a Synchronet detection bug; it reproduces against a
+      local listener with no BBS involved, and the cause was our own 1280x960 stage taking the
+      engine off its bitmap terminal font. Worth telling DigitalMan it was real and is fixed.
 - DigitalMan: The VT102 checkbox in the dialing directory doesn't seem to do anything
 - DigitalMan: I don't understand why "End of line" is configurable (CR or CR & LF) - that Telnet protocol requires that the enter key send CR/NUL or CR/LF - always
 - DigitalMan> Anyway ran it, it's still a hunk of junk

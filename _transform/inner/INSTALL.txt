@@ -1,0 +1,32 @@
+RIPtel Visual Telnet 3.1 - portable copy
+========================================
+
+Unzip this folder anywhere and run RIPTEL.EXE.  That is the whole install.
+
+There is nothing to copy into C:\Windows, nothing to register, and no
+administrator rights are needed.  Everything the program uses, including its
+settings files (RIPtel.ini and RIPSCRIP.INI), stays in this folder.
+
+If you move the folder later, just move the whole thing - the program works out
+its new location by itself.  Nothing in the shipped settings names a directory,
+which is what makes that work.
+
+Downloads and uploads default to your Windows "Downloads" folder
+(%USERPROFILE%\Downloads).  Change them under Setup if you would rather they
+went somewhere else.
+
+To reset all settings, delete RIPtel.ini and RIPSCRIP.INI - fresh ones are
+written the next time the program runs.
+
+Notes
+-----
+* The original 1997 program asked Windows for its settings by bare file name,
+  which Windows always resolved to the Windows directory rather than the
+  program's own folder.  That behaviour has been patched out - see PATCH.txt.
+
+* Ctl3d32.dll ships in this folder on purpose (application-local).  Do not copy
+  it into C:\Windows\System32.
+
+* There is no registration prompt, no licence screen and no "Did you know..."
+  tips box.  The licence notice is still available from Help > Software licence,
+  and the terms are in license.txt / license.original.txt.

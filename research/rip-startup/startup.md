@@ -244,6 +244,10 @@ stalls processing it looks like the script silently stopped rather than errored.
 
 ## 9. Character encoding
 
+> See [`../fonts.md`](../fonts.md) for the full picture: which font file drives which half of the
+> display, and why the same byte means different characters in each.
+
+
 The scripts are 8-bit, single-byte, CRLF-terminated. High bytes appear only in the drawn text.
 
 The copyright line in `MENU.MNU` (offset `0x11e`, and identically in `TEL3X2.MNU`, `TEL3X3.MNU`
@@ -262,11 +266,40 @@ Byte `0xA8` renders on screen as **©**, but is not © in any standard code page
 | CP1252 | `¨` U+00A8 | `0xA9` |
 | Latin-1 | `¨` U+00A8 | `0xA9` |
 
+⚠ **Corrected 2026-09-07 — measured, superseding the working model below.** The RFF outline
+fonts are **not CP437 at all.** Probed through RIPscrip over telnet (`!|y` once, then `!|@` per
+line — harness `research/assets/tnrff.py`), **Marin** and **Dixon** give an *identical*
+Latin/typographic high range with **no box drawing, no shade ramp and no Greek block anywhere**
+in `0x80`-`0xFF`:
+
+| | | | | | | | |
+|---|---|---|---|---|---|---|---|
+| `A0` „ | `A1` À | `A2` Â | `A3` È | `A4` Ê | `A5` Ë | `A6` Î | `A7` Ï |
+| `A8` **©** | `A9` **®** | `AA` ™ | `AB` ‹ | `AC` › | `AD` Ù | `AE` Û | `AF` ↵ |
+
+- **`0xA8` = © is confirmed**, so the corpus copyright line renders as intended and the warning
+  below still stands. `0xA9` = ®.
+- The table is **shared, not per-font**: Marin and Dixon agree byte for byte. (Symbol is the
+  exception — it is a symbol font and renders Greek.)
+- It is **not** CP437, **not** CP1252 (© would be at `0xA9`), and **not** Mac Roman (which has
+  ® at `0xA8` and © at `0xA9` — transposed relative to this). The exact encoding is still
+  unidentified; naming it needs the `.RFF` format parsed.
+- ⚠ This is the *graphics* side only. The **terminal** text area is a separate font system
+  entirely — the MicroANSI bitmap container, which **is** true CP437. See
+  `research/cp437-terminal-font.md`.
+- ⚠ Harness note: the engine allows only a handful of outline-style changes per session.
+  Exceeding it raises *"Graphics style has been locked too many times"* and **drawing stops** —
+  set `!|y` once per font and keep it to about four per run.
+
+<details><summary>Superseded working model (kept for provenance)</summary>
+
 **Working model** (maintainer's, from rendering tests): the graphics-side **RFF fonts** are
 essentially CP437 — box-drawing characters do appear in the high range — with **one or two
 codepoints swapped**, `0xA8` → © being one of them. This is a hypothesis, not a decoded fact:
 `FONTS/MARIN.RFF` (56,526 B) has not been parsed, and this applies to the *visual* fonts, not the
 terminal text area.
+
+</details>
 
 ⚠ **Do not "correct" `0xA8` to `0xA9` or to a UTF-8 `©`.** It works as-is; changing it will render
 something else. If you need certainty before editing, render bytes `0xA0`–`0xAF` in Marin through

@@ -41,7 +41,9 @@ long-term belongs in `research/` (or `PATCH.md` for user-facing changes).
 - `PATCH.md` (repo root) — the end-user changelog (what changed, plain language).
 - `research/` — durable RE findings (checked in): `research/reverse-engineering.md`
   (full patch/address reference, build+test, engine facts, the full-screen hint-bug model)
-  and `research/install-findings.md` (installer manifest, INI, registry, CTL3D32).
+  `research/install-findings.md` (installer manifest, INI, registry, CTL3D32), and
+  `research/fonts.md` (what each `.CHR`/`.RFF`/`.maf`/`.ttf` file is and which half of the
+  display it draws — read this before touching anything font-related).
 - `DONE.md` — completed tasks moved out of TODO.md. **Transitional; NOT committed** (in
   `.gitignore`) and may be cleared periodically — an in-flight status log for the maintainer,
   not a permanent record.

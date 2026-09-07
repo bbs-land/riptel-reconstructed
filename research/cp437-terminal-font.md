@@ -9,6 +9,9 @@ involved in the repro: the probe is a local listener.
 
 Harness: `research/assets/tncp437.py` (see "Reproducing" below).
 
+> Orientation first: [`fonts.md`](fonts.md) covers what each font file is and which half of the
+> display it draws — three unrelated systems that do not share an encoding above `0x7F`.
+
 ## 1. Headline
 
 The app ships a **complete and correct** CP437 terminal font and does not use it.
@@ -54,12 +57,12 @@ installer did — `%WINDIR%\Fonts\Ripscrip.ttf` plus
 (`install-findings.md` §5, §7.5). Neither binary calls `AddFontResourceA`, so the font
 **must** be system-registered; shipping the file in the program folder does nothing.
 
-This was a regression this project introduced — `run/portable` shipped the font but never made
+This was a regression this project introduced — the build shipped the font but never made
 it available, so the portable copy rendered CP1252 where the original install rendered CP437.
 Anyone testing the portable zip saw exactly the reported bug. `INSTALL.txt`'s "nothing to
 register" is now accurate rather than wrong, because the font is loaded privately instead.
 
-## 3. Still wrong even with the font registered
+## 3. Still wrong with the TrueType font (superseded by §4b — the real fix is not to use it)
 
 Because the TrueType font simply has no artwork for them. Rasterised directly from
 `Ripscrip.ttf` (PIL) and cross-checked against the `loca`/`glyf` tables — both agree:
@@ -91,6 +94,129 @@ snippet in "Reproducing".
 - **Not `Ripscrip.ttf` lacking the code points.** Its `cmap` maps all 256 CP437
   code points at their proper Unicode values — the *outlines* are what is missing, so
   the font looks complete to any cmap-only inspection.
+
+## 4b. Why the TrueType font is used at all — the 1280x960 stage (ROOT CAUSE)
+
+**Measured 2026-09-07.** The engine picks its terminal font from `RIPscrip.maf` by matching the
+**display resolution**. The container only holds fonts for six of them:
+
+    640x480   800x600   1024x768   639x479   799x599   1023x767
+
+Our supersampling patch pins the stage to **1280x960**, which matches **none** of them. With no
+MicroANSI font for that resolution the engine falls back to GDI and the incomplete TrueType
+font — which is the whole bug.
+
+**Proof:** rebuild `Ripscrip.dll` with `STAGE_W, STAGE_H = 1024, 768` (an exact MAF entry),
+change nothing else, and the terminal switches to the bitmap font:
+
+| byte range | 1280x960 stage (TTF) | 1024x768 stage (MAF) |
+|---|---|---|
+| `0x01`-`0x1F` | empty boxes | **correct** — `►◄↕‼¶§▬↨↑↓→∟↔▲▼`, notes, sun |
+| `0x7F` | empty box | **correct** `⌂` |
+| `0x80`-`0x9F` | mangled, mixed CP1252 | **correct** `Çüéâäàåç…` / `Éæ Æôöòûùÿ ÖÜ¢£¥₧ƒ` |
+| `0xA0`-`0xAF` | `0xA0 0xA6 0xA7 0xAD` wrong | **correct** `áíóúñÑªº¿⌐¬½¼¡«»` |
+| `0xE7` / `0xED` | `ç` / `ø` | **correct** `τ` / `φ` |
+| typeface | outline, mismatched metrics | bitmap, correct cell metrics |
+
+`0x0D` (CR), `0x1B` (ESC) and `0x0C` (FF) stay blank at 1024x768 — correct, they are consumed as
+control codes, which the probe's page 5 labels.
+
+⇒ **This is a regression this project introduced**, not a 1997 defect. Stock RIPtel ran at real
+video resolutions, all of which had a MicroANSI font.
+
+⚠ Note `1024x768` is **exactly 4:3**, the same as `1280x960` — switching the stage costs
+resolution on the RIP graphics (~20% linear) but nothing in aspect or layout.
+
+### SOLVED — both halves together (2026-09-07)
+
+Keeping the 1280x960 stage **and** getting correct CP437 needs two changes, and neither
+works alone:
+
+1. **`_transform/scripts/make_maf.py`** adds a 1280x960 resolution to `RIPscrip.maf`.
+2. **`patch_ripscrip.py`** repurposes the exact 640x480 arm of the engine's resolution
+   whitelist to match the stage.
+
+Result at 1280x960 with **no** Windows-installed font: the full 256-glyph CP437 set from the
+bitmap font — control range, box drawing, `τ` and `φ` all correct.
+
+**The gate, found by disassembly.** `0x10047145` sets `[ebp-0x38] = 1`; the whitelist at
+`0x1004716b`-`0x10047253` compares the display size against six hardcoded resolutions and
+`0x10047253` sets `[ebp-0x38] = 0` on no match. That zero makes `0x1004750e` skip the MAF
+loader call at `0x10047536`, falling through to `CreateFontA(..., ANSI_CHARSET, "RIPScrip")`
+at `0x100476b6`. Four 2-byte immediates change the first arm:
+
+| VA | file | stock | patched |
+|---|---|---|---|
+| `0x1004716f` | `0x04656f` | `cmp bx, 0x280` (640) | `0x500` (1280) |
+| `0x10047176` | `0x046576` | `cmp [ebp+0x14], 0x1e0` (480) | `0x3c0` (960) |
+| `0x1004717e` | `0x04657e` | `mov [ebp-2], 0x280` | `0x500` |
+| `0x10047184` | `0x046584` | `mov [ebp-4], 0x1e0` | `0x3c0` |
+
+Safe because the `GetClientRect` hook pins the display to the stage, so the 640x480 arm can
+never fire on its own in this build.
+
+**Control proving both halves are needed:** same patched DLL + the **stock** container →
+67,073 px different, i.e. straight back to the TrueType fallback. The patch finds no matching
+entry; the container alone is never read.
+
+### The `FR_PRIVATE` font load is now a latent safety net, not the fix
+
+`load_font` in `patch_riptel.py` (`AddFontResourceExA(<exe dir>\Ripscrip.ttf, FR_PRIVATE, 0)`)
+was written when the TrueType face was still what rendered the terminal. With the MicroANSI path
+working it is **no longer exercised at all**: `WINEDEBUG=+font` on the shipped build selects only
+`System`, `Tahoma`, `MS Sans Serif` and `Marlett` — the Windows UI chrome — and never `RIPScrip`.
+
+Kept deliberately, but judge it as insurance rather than a feature: the engine's fallback to
+`CreateFontA(..., "RIPScrip")` still exists for any mode or resolution the whitelist patch does
+not cover, and if it ever fires, having the font loaded makes it render CP437 instead of CP1252.
+It writes nothing outside the program folder, so it costs nothing to keep. It is **not** in the
+user-facing changelog, because with the current build a user cannot observe any difference.
+
+### Why the container alone was not enough
+
+`make_maf.py` builds it correctly: 1280x960 is exactly 2x 640x480, so all five grids land with
+no remainder and pixel-doubling a 1bpp glyph is lossless.
+
+    8x11 -> 16x22 (80x43)   7x11 -> 14x22 (91x43)   8x19 -> 16x38 (80x25)
+    7x19 -> 14x38 (91x25)  16x19 -> 32x38 (40x25)
+
+Container rebuilt to 7 resolutions, 371,215 bytes, round-trip verified. On its own **the engine
+ignored it** — `WINEDEBUG=+file` says why:
+
+| stage | `FONTS\RIPSCRIP.MAF` |
+|---|---|
+| 1024x768 | **`CreateFileW` — opened and read** (33 log mentions) |
+| 1280x960 | **never opened** (3 mentions, all `FindNextFile` directory enumeration) |
+
+The engine decides *before* it touches the container. Note there is **no literal resolution
+table** to find by byte search — the six sizes are compare-immediates in code, which is why
+scanning for `640,480` / `800,600` / `1024,768` as u16/u32 pairs finds nothing.
+
+### Where the fallback actually lives (localised, not yet solved)
+
+- **MAF loader `0x1002d744`.** Builds the path from `"%s\FONTS\%s"` (`0x100790f8`) +
+  `"RIPSCRIP.MAF"` (`0x1007f234`, the only standalone occurrence — the other 11 are tails of
+  error messages). Gates on `cmp word ptr [ebp+0x14], 5` — that is the **font index 0-4**, not a
+  resolution. Called from exactly one place.
+- **The one caller, `0x10047536`.** If the loader returns 0, control reaches
+  `CreateFontA(..., ANSI_CHARSET, "RIPScrip")` at `0x100476b6` — **this is the fallback we hit**,
+  and it explains §4's negative result: patching that charset was patching the *fallback*, which
+  is reached only because the real path already failed.
+- **The precondition is upstream of the call:** `0x1004750e cmp dword ptr [ebp-0x38], 0` /
+  `je 0x10047561` skips the loader entirely, and at 1280x960 that is the branch taken. What sets
+  `[ebp-0x38]` has not been traced. That is the next thing to look at for anyone attempting to
+  keep the 1280x960 stage.
+
+### Options, current standing
+
+
+1. **Stage -> 1024x768.** One constant in `patch_ripscrip.py`. Verified working. Costs RIP
+   supersampling headroom.
+2. ~~Synthesise a MAF entry for 1280x960~~ — **ruled out above.** Built and tested; the
+   engine never opens the container at that stage size.
+3. **Keep 1280x960, patch the engine gate.** Now localised to `[ebp-0x38]` at `0x1004750e`;
+   the fallback path and the loader are both identified. Still requires tracing one more
+   value, then a patch. `make_maf.py` already exists to supply the glyphs if it succeeds.
 
 ## 5. Open
 

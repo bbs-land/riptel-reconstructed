@@ -37,7 +37,10 @@ BOTH = os.path.join(REPO, '_transform', 'both')
 # Files shipped as human-readable Windows text: stored LF in the repo, shipped CRLF.
 # (Do NOT add app-data files here -- the INI templates are text the installer rewrites,
 # but readme/license are what a user opens in Notepad.)
-CRLF_FILES = ['readme.txt', 'RIPTEL.INI', 'RIPSCRIP.INI']
+# NOTE: RIPTEL.INI is deliberately absent -- it is in SKIP (see below) and replaced by
+# _transform/inner/RIPtel.ini. RIPSCRIP.INI is copied then overridden by inner/ as well;
+# it stays here so the step still works if that overlay is ever removed.
+CRLF_FILES = ['readme.txt', 'RIPSCRIP.INI']
 
 # Overlay trees, applied IN ORDER over the patched payload; later wins. Each is copied
 # verbatim (recursively, preserving subdirectories) except that text files are LF -> CRLF.
@@ -65,7 +68,12 @@ TEXT_EXT = {'.txt', '.md', '.ini', '.nfo', '.diz', '.bat', '.cmd'}
 PHO_HEADER_LEN = 0x96
 PHO_COUNT_OFF = 0x26
 
-SKIP = {'.gitkeep'}
+# RIPTEL.INI: the stock template is NOT shipped. The EXE uses BOTH spellings internally
+# (RIPtel.ini and RIPTEL.INI); on Windows that is one file, but on a case-sensitive
+# filesystem two rival copies appear and the app reads whichever matches exactly, which
+# produced stale-settings bugs that looked like rendering faults. Ship exactly one, named
+# the way the app writes it -- _transform/inner/RIPtel.ini.
+SKIP = {'.gitkeep', 'RIPTEL.INI'}
 
 
 def crlf(data):
@@ -147,6 +155,16 @@ def main():
                        check=True, stdout=subprocess.DEVNULL)
         print("[stage] patched %s" % name)
 
+    # 2b. terminal font container: add a stage-sized resolution to RIPscrip.maf.
+    #     Without it the engine finds no MicroANSI font for the 1280x960 stage and falls
+    #     back to the incomplete TrueType face -- no CP437 control range, no box drawing.
+    #     Paired with the whitelist patch in patch_ripscrip.py; both halves are required.
+    maf = os.path.join('FONTS', 'RIPscrip.maf')
+    subprocess.run([sys.executable, os.path.join(HERE, 'make_maf.py'),
+                    os.path.join(SRC, maf), os.path.join(out, maf)],
+                   check=True, stdout=subprocess.DEVNULL)
+    print("[stage] rebuilt %s (+1280x960 fonts)" % maf)
+
     # 3. text files -> CRLF (in Python; sed mangles this)
     for name in CRLF_FILES:
         p = os.path.join(out, name)
@@ -169,7 +187,32 @@ def main():
     for path in OVERLAYS:
         apply_overlay(path, out, os.path.basename(path.rstrip(os.sep)))
 
-    # 6. manifest
+    # 6. guard rails -- these caught real shipping bugs, so they are asserted every build
+    #    (a) no unsubstituted {INSTALLDIR} token survives in any shipped text file, and
+    #    (b) no shipped INI names a directory. The patched binaries derive the install dir
+    #        and the Downloads folder at runtime, but an explicit key BEATS that default:
+    #        a stray Path=C:\RIPtel re-pins the install, and moving the folder then fails
+    #        with "Can't open help file MESSAGES.HLP".
+    LOCATION_KEYS = {'path', 'downloaddir', 'uploaddir', 'dllpath'}
+    for root, _, files in os.walk(out):
+        for name in files:
+            fp = os.path.join(root, name)
+            if os.path.splitext(name)[1].lower() not in ('.ini', '.txt'):
+                continue
+            if b'{INSTALLDIR}' in open(fp, 'rb').read():
+                raise SystemExit("[stage] unsubstituted {INSTALLDIR} in %s" % name)
+            if name.lower().endswith('.ini'):
+                for line in open(fp, encoding='latin-1'):
+                    if line.split('=', 1)[0].strip().lower() in LOCATION_KEYS:
+                        raise SystemExit("[stage] location key in %s: %s"
+                                         % (name, line.strip()))
+    assert not os.path.exists(os.path.join(out, 'RIPTEL.INI')), \
+        "RIPTEL.INI must not ship -- see SKIP"
+    for req in ('RIPtel.ini', 'RIPSCRIP.INI', 'INSTALL.txt'):
+        assert os.path.exists(os.path.join(out, req)), "missing %s (from _transform/inner/)" % req
+    print("[stage] checks: no {INSTALLDIR}, no location keys, one INI spelling")
+
+    # 7. manifest
     print("\n[stage] MD5:")
     for name in ('RIPTEL.EXE', 'Ripscrip.dll', 'Ctl3d32.dll'):
         print("  %-14s %s" % (name, md5(os.path.join(out, name))))

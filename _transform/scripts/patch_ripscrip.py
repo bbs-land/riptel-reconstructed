@@ -1085,6 +1085,39 @@ def build(src, dst):
     #    copy/paste slip (39 = cols[4]-1, and 39 x 14 = 546 overruns the 350-line text space),
     #    but the maintainer's read is that 39 is correct for that mode's terminal font face,
     #    so it stays stock until someone confirms otherwise. See TODO.
+    # ---- MicroANSI terminal font: teach the resolution whitelist about our stage ----
+    #   The engine only loads a bitmap terminal font from FONTS/RIPscrip.maf for six
+    #   hardcoded resolutions. The whitelist at 0x1004716b sets [ebp-0x38] = 0 for anything
+    #   else, which skips the MAF loader call at 0x10047536 and falls straight through to
+    #   CreateFontA(..., ANSI_CHARSET, "RIPScrip") at 0x100476b6 -- the TrueType font, which
+    #   has outlines for only 210 of its 399 glyph slots: nothing for 0x01-0x1F, 0x7F, the
+    #   box drawing, tau or phi, and the byte->glyph mapping goes through CP1252 instead of
+    #   CP437. Measured: with the stage pinned to 1280x960 the engine never even opens the
+    #   container (WINEDEBUG=+file shows no CreateFileW for it). See
+    #   research/cp437-terminal-font.md.
+    #
+    #   STAGE_W x STAGE_H matches none of the six, so stock behaviour here is always the
+    #   TrueType fallback. Repurpose the *exact* 640x480 arm: the GetClientRect hook pins
+    #   the display to the stage, so that arm can never fire on its own in this build.
+    #   Pairs with the STAGE_W x STAGE_H entry that _transform/scripts/make_maf.py adds to
+    #   the font container (1280x960 is exactly 2x 640x480, so its five fonts are the
+    #   640x480 ones pixel-doubled -- lossless for a 1bpp bitmap).
+    #   ⚠ Both halves are required. The patch alone finds no matching entry and falls back
+    #     to TrueType exactly as before; the container alone is never read.
+    assert (STAGE_W, STAGE_H) == (1280, 960), \
+        "MicroANSI whitelist patch assumes a 1280x960 stage (2x the 640x480 font set); " \
+        "make_maf.py must be taught the new size too"
+    SW = STAGE_W.to_bytes(2, 'little')
+    SH = STAGE_H.to_bytes(2, 'little')
+    for va, pre, stock, val, what in (
+        (0x1004716f, b'\x66\x81\xfb',     b'\x80\x02', SW, 'cmp  bx, 640'),
+        (0x10047176, b'\x66\x81\x7d\x14', b'\xe0\x01', SH, 'cmp  [ebp+0x14], 480'),
+        (0x1004717e, b'\x66\xc7\x45\xfe', b'\x80\x02', SW, 'mov  [ebp-2], 640'),
+        (0x10047184, b'\x66\xc7\x45\xfc', b'\xe0\x01', SH, 'mov  [ebp-4], 480'),
+    ):
+        patch(T(va), pre + stock, pre + val,
+              "MicroANSI %s->%d" % (what, int.from_bytes(val, 'little')))
+
     SPEC_ROWS = {0: (43, '8x8'), 1: (43, '7x8'), 2: (25, '8x14'), 3: (25, '7x14')}
     STOCK_ROWS = {0: 42, 1: 42, 2: 24, 3: 24}
     for m, (rows, name) in SPEC_ROWS.items():

@@ -58,6 +58,16 @@ def payload(b):
     if b == 0x1b: return b"\x1b" + b"[0m"
     return bytes([b])
 
+# Bytes a terminal acts on instead of drawing. Sending them into a chart wrecks it --
+# 0x0C (FF) clears the whole screen, so every cell painted before it vanishes, and the
+# rest move the cursor. The chart pages substitute a space and label the cell instead;
+# page 5 is where the consumed-vs-no-glyph question actually gets asked.
+DESTRUCTIVE = frozenset((0x00, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x1b))
+
+def probe(b):
+    """A cell's payload: the byte itself, or a space if it would disturb the screen."""
+    return b" " if b in DESTRUCTIVE else payload(b)
+
 HEX = "0123456789ABCDEF"
 GCOL = lambda i: 6 + 3 * i        # column of glyph i in the 16-wide grid
 GROW = lambda h: 4 + h            # row of high-nibble h
@@ -70,7 +80,7 @@ def page_grid():
     for h in range(16):
         out += [CYAN, at(GROW(h), 2), (HEX[h] + "_").encode(), NORM, HI]
         for lo in range(16):
-            out += [at(GROW(h), GCOL(lo)), payload(h * 16 + lo)]
+            out += [at(GROW(h), GCOL(lo)), probe(h * 16 + lo)]
     out += [NORM, DIM, at(21, 2),
             b"Rows are the high nibble, columns the low nibble: row B_ col 0 is byte 0xB0.",
             at(22, 2),
@@ -122,8 +132,8 @@ def page_boxes():
     return b"".join(out)
 
 # Bytes a terminal may legitimately consume as control codes rather than draw.
-CONTROLS = {0x07: "BEL", 0x08: "BS", 0x09: "TAB", 0x0a: "LF", 0x0c: "FF",
-            0x0d: "CR", 0x1b: "ESC"}
+CONTROLS = {0x00: "NUL", 0x07: "BEL", 0x08: "BS", 0x09: "TAB", 0x0a: "LF",
+            0x0b: "VT", 0x0c: "FF", 0x0d: "CR", 0x1b: "ESC"}
 
 def page_lowrange():
     """0x00-0x1F + 0x7F, separating 'consumed as a control code' from 'no glyph'.
@@ -134,16 +144,16 @@ def page_lowrange():
     """
     out = [CLS, HI, at(1, 2), b"Control range 0x00-0x1F and 0x7F", NORM,
            DIM, at(2, 2),
-           b"CP437 draws all of these as glyphs. Cells marked (ctl) are the seven a", at(3, 2),
-           b"terminal may legitimately act on instead; the rest should show artwork.", NORM]
+           b"CP437 draws all of these as glyphs. The labelled cells are the ones a terminal", at(3, 2),
+           b"acts on instead -- they are NOT sent, so their cell is blank by construction.", NORM]
     for i in range(32):
         r, c = 5 + i % 8, 2 + (i // 8) * 20
-        tag = CONTROLS.get(i)
         out += [CYAN, at(r, c), b"%02X" % i, NORM, HI, at(r, c + 3), b"[",
-                payload(i), HI, at(r, c + 5), b"]"]
+                probe(i), HI, at(r, c + 5), b"]"]
+        tag = CONTROLS.get(i)
         if tag:
-            out += [DIM, at(r, c + 7), b"(ctl %s)" % tag.encode()]
-    out += [CYAN, at(14, 2), b"7F", NORM, HI, at(14, 5), b"[", payload(0x7f),
+            out += [DIM, at(r, c + 7), b"(%s)" % tag.encode()]
+    out += [CYAN, at(14, 2), b"7F", NORM, HI, at(14, 5), b"[", probe(0x7f),
             HI, at(14, 7), b"]", DIM, at(14, 9), b"CP437: house glyph"]
     out += [NORM, DIM, at(16, 2),
             b"Expected, reading 00..0F: (blank) then smiley, inverse smiley, the four",
@@ -206,7 +216,7 @@ def wait_key(conn, timeout, settle=SETTLE):
             return True
     return True
 
-def serve(conn, rip_reset, hold):
+def serve(conn, rip_reset, hold, only=None):
     conn.sendall(bytes([255, 251, 1, 255, 251, 3]))    # IAC WILL ECHO / SGA
     time.sleep(1.0)
     conn.settimeout(0.5)
@@ -214,7 +224,8 @@ def serve(conn, rip_reset, hold):
     except OSError: pass
     if rip_reset:
         conn.sendall(b"\x01|*\r\n"); time.sleep(1.5)
-    for n, (name, build) in enumerate(PAGES, 1):
+    pages = [(only, PAGES[only - 1])] if only else list(enumerate(PAGES, 1))
+    for n, (name, build) in pages:
         body = build()
         conn.sendall(body)
         conn.sendall(NORM + at(24, 2) + DIM +
@@ -279,6 +290,8 @@ def main():
                     help="send RIP_RESET_WINDOWS before the chart")
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--hold", type=float, default=90.0)
+    ap.add_argument("--only", metavar="N", type=int,
+                    help="serve only page N (1-based), for scripted capture")
     a = ap.parse_args()
     if a.html: build_html(a.html, a.ttf)
     if a.port is None:
@@ -291,7 +304,7 @@ def main():
     while True:
         conn, addr = s.accept()
         print("connected from %s:%d" % addr, flush=True)
-        try: serve(conn, a.rip_reset, a.hold)
+        try: serve(conn, a.rip_reset, a.hold, a.only)
         except OSError as e: print("  disconnected: %s" % e, flush=True)
         finally: conn.close()
         print("  session over", flush=True)
