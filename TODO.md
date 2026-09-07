@@ -4,6 +4,10 @@ Open tasks. GFM checkboxes — check when complete, then move the entry to `DONE
 Completed work is in `DONE.md`; RE/patch detail is in `research/reverse-engineering.md`;
 the canonical patches are `_transform/scripts/patch_riptel.py` + `_transform/scripts/patch_ripscrip.py`.
 
+Entries prefixed **DEFERRED** are decided-not-to-do-now, kept for the evidence rather than as work:
+per `README.md`, behaviour that only misbehaves under Wine and is fine on native Windows is not
+patched. The bar is "usable as a RIPscrip 2/3 reference", not "fix every 1997 defect".
+
 Current build: **RIPTEL.EXE** md5 `a9cfc5fa` + **Ripscrip.dll** md5 `4c121fa5`, built by the
 patcher scripts from `_original/files/`. `temp/staged/` is current (`./run/stage`) and carries
 the paced wipes from `_transform/inner/ICONS/`. `temp/riptel/` is the ready-to-run portable copy of the
@@ -14,24 +18,47 @@ nothing inside the binaries does (see Versioning).
 
 ## Bugs
 
-- [ ] **Input should go to an open modal, not to the RIPtel window behind it.** With an
-      engine-raised message box up, keystrokes / clicks / focus in the main window still interact
-      with the app instead of being routed to (or blocked by) the modal. Reproduce with the
-      **"Cannot Continue" / "End of document."** box: Demos → Newspaper → "RIPscrip Graphics", then
-      page past the last overflow page. Engine modals are raised from `Ripscrip.dll` (strings at
-      file 0x7d0fc "End of document." / 0x7d110 "Cannot Continue" / "Beginning of document."), so
-      the owner/parent relationship and `EnableWindow` state around those boxes is the thing to
-      check — a message box created with a NULL owner is not modal to the app.
-      Context: these are engine-initiated, not created by the RIP content — RIPscrip has no
-      message-box command. `$OVERFLOW(stream, cur|next|prev|page)$` (3.x column-text pagination)
-      raises the boundary box; the other known engine modals are parse errors and the
-      `RIP_ENTER_BLOCK_MODE` upload confirmation. `$OVERFLOW$` is used by `NEWSPAPR.RIP`,
-      `DRAGON.RIP`, `FONTS.RIP`, `DBACK.FN`.
-- [ ] **Modals should open centred on the screen — probably a DPI/scaling issue.** The dialog
-      template repositioning already added DS_CENTER to template-positioned dialogs
-      (`patch_riptel.py`, "screen-center all top-level dialogs"), so check whether the
-      engine-raised message boxes above take a different path, and whether being DPI-aware moved
-      them off-centre.
+- [ ] **Give the un-owned popup windows a real owner (and the dialog window type).** Small,
+      contained, and worth doing on its own merits: an un-owned top-level popup is wrong regardless
+      of window manager, and these are the ones a user can actually meet.
+      Inventory + owners: `research/modal-windows.md`.
+      - **Dialog 303 "Connecting to System"** — `CreateDialogParamA` @`0x417261` passes
+        `hWndParent = 0`. **Modeless *and* un-owned.** Pass the main window (`[0x44f55c]`) instead.
+        This is the one that visibly drifts and loses z-order.
+      - **Dialog 490 (startup splash)** — `CreateDialogParamA` @`0x40a37a`, same `push 0` owner.
+        Same fix. (Note 490 is the *splash*; the modal Help ▸ About is id 2 @`0x40a003` and is
+        already owned — see the re-corrected note in the About section below.)
+      - **`0x10028237` "Session Paused" / "Hit any key to continue"** (Ripscrip.dll) — the one
+        NULL-owner `MessageBoxA` that is genuinely user-facing rather than a developer diagnostic.
+        Owner is available as `[inst+0x66]`.
+      - Both `CreateDialogParamA` sites push a literal `0`, so this is a 4-byte immediate swap each,
+        the same shape as the `lpDefault` repointing already in `patch_riptel.py`.
+      - ⚠ **Not** a fix for the lost-modal symptom (that is the WM — see below). Judge it on
+        "un-owned popups are wrong", and verify only that nothing regresses.
+      - **Deliberately NOT in scope:** the other ~229 NULL-owner `MessageBoxA` sites (7 EXE, 223
+        DLL). They are developer diagnostics — captions like `dibBitmapToDIB()`, `show_bmp_file()`,
+        and seven that use a **build path** (`C:\src\rip3\dll32\Images\DibShow.cpp`). They
+        should never fire in normal use; sweeping them buys nothing for reference/testing work.
+
+- [ ] **DEFERRED — modals not centred / lost behind the main window is a Wine + COSMIC issue.**
+      Measured 2026-09-07; full evidence in `research/modal-windows.md`. Deferred under the
+      "Wine-only misbehaviour is not patched" rule in `README.md`.
+      - **Not** DPI: reproduced identically at 96 DPI (only the box size changes).
+      - **Not** the app: the shipped build sets `DS_CENTER` on **all 34** templates, and Wine
+        already tags the boxes `WM_TRANSIENT_FOR` = main window +
+        `_NET_WM_WINDOW_TYPE_DIALOG`. On a bare `Xephyr` with **no WM** the box is correctly
+        screen-centred.
+      - **It is the WM:** COSMIC's `Smithay X WM` raises the parent over its own transient child,
+        and **rejects** `_NET_WM_STATE_ABOVE` and `_NET_WM_STATE_MODAL` despite advertising both in
+        `_NET_SUPPORTED`. Same WM behaviour that defeated the `snap43` Y pull-up.
+      - ⚠ **`MB_TOPMOST`/`MB_SETFOREGROUND` would not help** — `MB_TOPMOST` is Wine requesting
+        `_NET_WM_STATE_ABOVE`, which this WM ignores. Do not spend a patch on it.
+      - To close: confirm on native Windows (expected fine — a disabled owner flashes its modal and
+        keeps it in front). If so, delete this entry rather than patching anything.
+      - Note for whoever revisits: the comdlg32 dialogs (`PrintDlgA` `0x40cf51`,
+        `GetOpenFileNameA` `0x418a66`, `GetSaveFileNameA` `0x418a5f`, all reached via `ff25`
+        thunks) place themselves from their owner field and are outside the `DS_CENTER`
+        pass entirely, so they could never have been fixed that way.
 
 ## Performance
 
@@ -95,10 +122,22 @@ license replacement left About intact. At 192 DPI the window measured ~513×425 
 Full control-by-control decode: `python3 _transform/scripts/dump_dialog.py _original/files/RIPTEL.EXE --id 490`.
 
 **Corrected (2026-08-15):** the two templates are **not** registered vs. unregistered.
-`DialogBoxParamA(hInst, 490, NULL, 0x40a012, 0)` @0x40a374 means **only id 490 is ever shown**;
-id 2 is a near-identical older twin with no reference on this path (keep it in sync anyway, or
-confirm it is dead before ignoring it). Registered vs. unregistered is decided at **runtime
-inside the one dialog** — 0x40a101…0x40a1fa picks between four `.data` format strings
+
+⚠ **Re-corrected (2026-09-07) — the 2026-08-15 reading was wrong, and it matters for the tasks
+below.** It took `0x40a374` for `DialogBoxParamA(hInst, 490, NULL, 0x40a012, 0)` and concluded
+"only id 490 is ever shown; id 2 is a dead twin". Both halves are wrong: `0x40a374` is the
+`push 0x1ea` *inside* a **`CreateDialogParamA`** sequence, and the `push 0` just before it is the
+**owner**, not a template argument. **Both dialogs are live, on different paths, sharing dlgproc
+`0x40a012`:**
+- **id 490** — `CreateDialogParamA` @`0x40a37a`, **modeless with a NULL owner**: the *startup
+  splash* (this is the box that sits on screen while the title still says "(Initializing)").
+- **id 2** — `DialogBoxParamA` @`0x40a003`, properly modal and owned: *Help ▸ About*.
+
+So "Update the About text" and "Enlarge the About dialog" below must be applied to **both**
+templates, or the two paths will diverge. Full inventory with owners:
+`research/modal-windows.md`.
+
+Registered vs. unregistered is decided at **runtime inside the dialog** — 0x40a101…0x40a1fa picks between four `.data` format strings
 (0x447d9c / 0x447d70 / 0x447d38 / 0x447d0c) and fills control **502** (version line),
 **504** (`Registered to:`) and **503** (serial). The registered name is already patched
 (embed `"RIPtel User\0"` @0x447ca8; About name ptr @0x40a1e1).
@@ -431,3 +470,14 @@ not high priority.
         the *pattern* of corruption between two single runs proves nothing — compare invariants
         (the pinned offset) or run many trials. And full-window `get_image` polling is ~5 MB per
         sample and does perturb timing; sample a thin strip when the timing matters.
+
+## To Review
+
+From DigitalMan:
+
+- DigitalMan: that riptel doesn't seem to be rendering CP437 chars correctly.
+- DigitalMan: The VT102 checkbox in the dialing directory doesn't seem to do anything
+- DigitalMan: I don't understand why "End of line" is configurable (CR or CR & LF) - that Telnet protocol requires that the enter key send CR/NUL or CR/LF - always
+- DigitalMan> Anyway ran it, it's still a hunk of junk
+- * DigitalMan shrugs :-)
+- DigitalMan: I love how you click Questions->Telnet, and it opens in a browser: https://www.microsoft.com/en-US/windows/end-of-support

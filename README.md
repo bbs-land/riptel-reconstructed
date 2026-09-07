@@ -14,6 +14,24 @@ Reverse-engineered, modernized build of **RIPtel 3.1 Visual Telnet** (a 1997 RIP
 BBS client) — source-free binary patches to run it on Windows 7+ / high-DPI: registration
 and eval time-bomb removed, windowed/resizable, DPI-aware, smooth RIP scaling.
 
+## Why this exists (and what is out of scope)
+
+The point is a **usable baseline reference implementation of RIPscrip 2/3** — something to compare
+a green implementation against when reading the spec, and to settle "what does the canonical
+client actually do here?" questions about rendering and interaction. The fixed **1280×960 stage**
+exists for exactly that: it makes RIP 2/3 screens directly comparable shot-for-shot.
+
+So the patching bar is **usability for testing and reference**, not correctness of the 1997
+application. Registration/time-bomb removal, modern windowing/DPI, smooth scaling, portable
+settings and the removal of blocking or annoying startup screens are all in scope because they get
+in the way of using it as a reference. Fixing every original defect is **not** a goal — a bug that
+does not obstruct testing or documentation work is fine to leave alone and simply record in
+`research/`.
+
+Corollary: behaviour that only misbehaves under **Wine** and is fine on native Windows is
+**deferred by default**, not patched — see the modal z-order case in
+`research/modal-windows.md`.
+
 ## Clone (Git LFS required)
 
 Binary assets (`.exe`, `.dll`, `.bmp`, `.ttf`, help files, …) are stored in **Git LFS**.
