@@ -10,7 +10,7 @@ original binaries.
 
 | File | Original MD5 | Patched MD5 | What changed |
 |------|--------------|-------------|--------------|
-| `RIPTEL.EXE`   | `3e343f33…` | `a9cfc5fa…` | registration, time-bomb, windowed launch, nag, dialogs, license text, telnet fixes, mouse-pointer size, portable settings, no startup licence/tips screens, default folders |
+| `RIPTEL.EXE`   | `3e343f33…` | `a5031238…` | registration, time-bomb, windowed launch, nag, dialogs, license text, telnet fixes, mouse-pointer size, portable settings, no startup licence/tips screens, default folders, app-local terminal font |
 | `Ripscrip.dll` | `bade8b1f…` | `4c121fa5…` | smooth scaling, mouse-pointer size, frame pacing, 80×25 text, font-scale + edge fixes, portable settings, stage-space fixes |
 | `Ctl3d32.dll`  | (v2.31)     | `656243be…` | loads from the app folder instead of the Windows system dir |
 
@@ -123,6 +123,18 @@ also shipped modified — see "Screen transitions" below; they are content, not 
   how much each effect actually draws. The effects themselves are unchanged — only their pacing.
 
 ## Terminal
+
+- **Correct IBM/DOS characters in the terminal (CP437).** Box drawing, block shading and the
+  accented and Greek letters in the upper half of the character set were coming out as the wrong
+  symbols — the classic ANSI art that BBSes send drew as accented Western European letters
+  instead of lines and blocks. The program's own display font is now loaded straight from the
+  RIPtel folder, so the characters map correctly. Nothing is copied into the Windows folder and
+  nothing is added to the registry, so this still works from a folder you just unzipped, with no
+  administrator rights.
+  - Known remaining gap: the shipped TrueType font has no artwork for the smiley/card-suit/arrow
+    characters (codes 1–31), the house symbol (127), and a few others, so those still show as
+    empty boxes. The complete set does ship with the program (`FONTS\RIPscrip.maf`), but the
+    program does not currently read the terminal text from it.
 
 - **The text terminal is now 80×25 instead of 80×24.** The engine's built-in geometry reserved
   the bottom text line for an on-screen status bar that this version never draws, so a row of

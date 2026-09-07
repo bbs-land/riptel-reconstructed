@@ -166,6 +166,9 @@ def build(src, dst):
     GEV_STR     = BASE + 0xFA0    # "GetEnvironmentVariableA\0"
     UPROF_STR   = BASE + 0xFC0    # "USERPROFILE\0"
     DLSUF_STR   = BASE + 0xFE0    # "\\Downloads\0"
+    GDI32_STR   = BASE + 0x1000   # "gdi32.dll\0"
+    AFRE_STR    = BASE + 0x1020   # "AddFontResourceExA\0" (resolved on demand)
+    TTFREL_STR  = BASE + 0x1040   # "\\Ripscrip.ttf\0"
 
     # Runtime buffers for the default install / download directory. They live in the DEAD SLACK
     # of the original EULA string in .data (chars 0xC0000040 = writable), which patch 3b already
@@ -174,6 +177,7 @@ def build(src, dst):
     # Zero-initialised is what makes the "filled yet?" test below work.
     EXEDIR_BUF = 0x446000         # <dir of RIPTEL.EXE>, no trailing backslash
     DLDIR_BUF  = 0x446200         # %USERPROFILE%\Downloads (falls back to EXEDIR_BUF)
+    FONTPATH_BUF = 0x446400       # <exe dir>\Ripscrip.ttf, built once by load_font
 
     CURSOR_PX = 32                # keep in sync with patch_ripscrip.py stub K
 
@@ -835,7 +839,70 @@ def build(src, dst):
            EXEDIR_BUF, DLDIR_BUF)
     b4b = bytes(ks.asm(ensure_dirs, ED)[0])
 
-    BI = (ED + len(b4b) + 3) & ~3     # build_ini
+    # load_font: make the app-local Ripscrip.ttf usable WITHOUT installing it into
+    #   %WINDIR%\Fonts or touching the registry. AddFontResourceExA(path, FR_PRIVATE, 0)
+    #   loads it for this process only, so every CreateFontA("RIPScrip", ...) in the EXE and
+    #   in Ripscrip.dll resolves it, and it is released when the process exits.
+    #   Measured cause this exists: without the font visible to GDI the terminal maps bytes
+    #   through CP1252, so the CP437 high range renders as Latin-1 accented letters
+    #   (see research/cp437-terminal-font.md).
+    #   Called from build_ini right after ensure_dirs, i.e. when settings are first read --
+    #   well before the main window and before the engine creates any font.
+    #   FONTPATH_BUF[0] doubles as the "already done" flag (the buffer starts zeroed); if
+    #   EXEDIR_BUF is not populated yet we return untouched and retry on the next call.
+    #   AddFontResourceExA is Win2000+ so it is not in the IAT -- resolved via
+    #   GetModuleHandleA/GetProcAddress. gdi32 is always loaded (the EXE imports CreateFontA).
+    LF = (ED + len(b4b) + 3) & ~3     # load_font
+    load_font = """
+        cmp  byte ptr [%d], 0
+        jne  lf_ret
+        cmp  byte ptr [%d], 0
+        je   lf_ret
+        push ebx
+        push esi
+        push edi
+        mov  esi, %d
+        mov  edi, %d
+    lf_dir:
+        mov  cl, [esi]
+        mov  [edi], cl
+        inc  esi
+        inc  edi
+        test cl, cl
+        jnz  lf_dir
+        dec  edi
+        mov  esi, %d
+    lf_name:
+        mov  cl, [esi]
+        mov  [edi], cl
+        inc  esi
+        inc  edi
+        test cl, cl
+        jnz  lf_name
+        push %d
+        call dword ptr [0x45b670]
+        test eax, eax
+        jz   lf_pop
+        push %d
+        push eax
+        call dword ptr [0x45b72c]
+        test eax, eax
+        jz   lf_pop
+        push 0
+        push 0x10
+        push %d
+        call eax
+    lf_pop:
+        pop  edi
+        pop  esi
+        pop  ebx
+    lf_ret:
+        ret
+    """ % (FONTPATH_BUF, EXEDIR_BUF, EXEDIR_BUF, FONTPATH_BUF, TTFREL_STR,
+           GDI32_STR, AFRE_STR, FONTPATH_BUF)
+    b4c = bytes(ks.asm(load_font, LF)[0])
+
+    BI = (LF + len(b4c) + 3) & ~3     # build_ini
     build_ini = ("""
         push ebp
         mov  ebp, esp
@@ -843,7 +910,8 @@ def build(src, dst):
         push esi
         push edi
         call %d
-        mov  edi, [ebp+8]""" % ED) + """
+        call %d
+        mov  edi, [ebp+8]""" % (ED, LF)) + """
         mov  esi, [ebp+12]
         test esi, esi
         jz   bi_src
@@ -926,12 +994,13 @@ def build(src, dst):
     b8 = prof_wrap(4, 0x45b6a4, WPS)           # WritePrivateProfileStringA
 
     pad4 = b'\x90' * (ED - (LC + len(b4)))
-    pad4b = b'\x90' * (BI - (ED + len(b4b)))
+    pad4b = b'\x90' * (LF - (ED + len(b4b)))
+    pad4c = b'\x90' * (BI - (LF + len(b4c)))
     pad5 = b'\x90' * (GPI - (BI + len(b5)))
     pad6 = b'\x90' * (GPS - (GPI + len(b6)))
     pad7 = b'\x90' * (WPS - (GPS + len(b7)))
 
-    code = (b1 + pad1 + b2 + pad2 + b3 + pad3 + b4 + pad4 + b4b + pad4b
+    code = (b1 + pad1 + b2 + pad2 + b3 + pad3 + b4 + pad4 + b4b + pad4b + b4c + pad4c
             + b5 + pad5 + b6 + pad6 + b7 + pad7 + b8)
     assert len(code) <= 0xF00, "code overruns the string constants at +0xF00"
     # string constants at fixed offsets referenced by create_stub's DPI-aware injection
@@ -944,7 +1013,10 @@ def build(src, dst):
     blob += b'GetEnvironmentVariableA\x00'; blob += b'\x00' * (0xFC0 - len(blob))
     blob += b'USERPROFILE\x00';          blob += b'\x00' * (0xFE0 - len(blob))
     blob += b'\\Downloads\x00';          blob += b'\x00' * (0x1000 - len(blob))
-    assert len(blob) <= 0x1000, "blob too big for section"
+    blob += b'gdi32.dll\x00';            blob += b'\x00' * (0x1020 - len(blob))
+    blob += b'AddFontResourceExA\x00';   blob += b'\x00' * (0x1040 - len(blob))
+    blob += b'\\Ripscrip.ttf\x00';       blob += b'\x00' * (0x1060 - len(blob))
+    assert len(blob) <= 0x1060, "blob too big for section"
 
     # append a new .patch section (spare header slot exists before first raw data)
     def align(v, a): return (v + a - 1) & ~(a - 1)

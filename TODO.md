@@ -18,6 +18,49 @@ nothing inside the binaries does (see Versioning).
 
 ## Bugs
 
+- [x] **Terminal renders CP1252 instead of CP437 — the portable copy never registers
+      `Ripscrip.ttf`.** FIXED — `load_font` in `patch_riptel.py` calls
+      `AddFontResourceExA(<exe dir>\Ripscrip.ttf, FR_PRIVATE, 0)`. Verified with `%WINDIR%\Fonts`
+      empty and no registry entry: the character grid is **pixel-identical** (0 px) to the
+      font-installed render, vs 22,277 px against the broken one. Move to DONE.md.
+      Superseded detail below kept until then. DigitalMan's report, confirmed; **not** a Synchronet detection bug.
+      Full evidence, format notes and the ruled-out paths: `research/cp437-terminal-font.md`.
+      Probe: `research/assets/tncp437.py` (local listener + browser reference).
+      - **Cause.** Neither binary calls `AddFontResourceA`, so `Ripscrip.ttf` must be
+        **system-registered**; shipping it in the program folder does nothing. The original
+        Wise installer registered it (`%WINDIR%\Fonts` + `HKLM\…\CurrentVersion\Fonts` ->
+        `ripscrip`, see `install-findings.md` §5/§7.5). `run/portable` does not, and
+        `INSTALL.txt` says "nothing to register" — so **we introduced this**.
+      - **Measured, single variable** (same INIs, unpatched DLL): font unregistered ->
+        `0xE0`-`0xFF` render `à á â …`; registered -> `α ß Γ …`. **40,871 px** differ.
+      - **Fix direction.** Per-user registration needs no elevation on Win10 1809+:
+        copy to `%LocalAppData%\Microsoft\Windows\Fonts` + `HKCU\…\CurrentVersion\Fonts`
+        (`install-findings.md` §7.5). But that is **not portable** — it writes outside the
+        folder, which is the one thing the portable build promises not to do. Decide between:
+        a first-run registration step, `AddFontResourceExA(…, FR_PRIVATE)` injected into the
+        patcher (app-local, nothing written outside the folder — probably the right answer for
+        a portable build), or documenting the manual install. Whatever is chosen, `INSTALL.txt`
+        and `PATCH.md` must stop claiming there is nothing to register.
+      - ⚠ **Do not reach for the GDI charset argument.** Both `CreateFontA(…, "RIPScrip")`
+        sites were patched to `OEM_CHARSET` and changed **zero pixels** (md5-identical
+        screenshots): `0x100476b6` / file `0x046aa1` (`ANSI_CHARSET`) and `0x100487fa` /
+        file `0x047be4` (`SYMBOL_CHARSET`). Wine derives the code page from the *resolved*
+        font, not the request.
+
+- [ ] **Terminal glyphs missing even with the font registered — the app uses the wrong font
+      file.** `FONTS/RIPscrip.maf` (MicroANSI bitmap, 30 fonts) contains a **complete and
+      correct** CP437 set, control range included, with `τ`/`φ` in the right cells. The
+      TrueType font that actually renders has **no outlines** for `0x01`-`0x13`, `0x16`-`0x1F`,
+      `0x7F`, `0x9E`, `0xA9`, `0xB0`-`0xDF` and most of `0xE0`-`0xFE`; `0xE7` comes out `ç`
+      (want `τ`) and `0xED` comes out `ø` (want `φ`). The box drawing appears anyway, from a
+      fallback face — which is why its vertical metrics do not match the surrounding text.
+      - Not yet traced: which path selects the TTF over the MAF, and whether the MAF is used
+        at all in 3.1. Leads: `ripDefaultAnsiFont`, `ripCacheAnsiFonts`, `ripAnsiEmulation`,
+        the "Illegal character set" switch default at `0x1001795a`, and RIPTEL.EXE's
+        `RIP_GetFontData` import.
+      - Worth doing for a **reference** implementation: the terminal side is exactly the kind
+        of behaviour this build exists to compare against.
+
 - [ ] **Give the un-owned popup windows a real owner (and the dialog window type).** Small,
       contained, and worth doing on its own merits: an un-owned top-level popup is wrong regardless
       of window manager, and these are the ones a user can actually meet.
@@ -475,7 +518,9 @@ not high priority.
 
 From DigitalMan:
 
-- DigitalMan: that riptel doesn't seem to be rendering CP437 chars correctly.
+- [x] DigitalMan: that riptel doesn't seem to be rendering CP437 chars correctly.
+      **Confirmed, diagnosed, two bugs — see Bugs above and `research/cp437-terminal-font.md`.**
+      Not a Synchronet detection bug; reproduces against a local listener with no BBS involved.
 - DigitalMan: The VT102 checkbox in the dialing directory doesn't seem to do anything
 - DigitalMan: I don't understand why "End of line" is configurable (CR or CR & LF) - that Telnet protocol requires that the enter key send CR/NUL or CR/LF - always
 - DigitalMan> Anyway ran it, it's still a hunk of junk

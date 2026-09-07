@@ -1,4 +1,4 @@
-# riptel-reconstructed
+# RIPtel (Reconstructed)
 
 ---
 
