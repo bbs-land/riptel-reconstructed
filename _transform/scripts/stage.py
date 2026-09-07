@@ -11,7 +11,7 @@ Steps:
   2. run the two patchers (RIPTEL.EXE, Ripscrip.dll) from _original/files/ into it
   3. LF -> CRLF the human-readable text files
   4. blank the demo phone book (riptel.pho)
-  5. copy PATCH.md -> PATCH.txt, then apply the overlay trees (both/ then inner/)
+  5. copy PATCH.md -> PATCH.txt, then apply the overlay trees (_both/ then inner/)
   6. print the manifest + MD5s
 
 Byte-exactness rules (see .gitattributes): binaries and DOS-era app data (.rip/.fn/.ini
@@ -19,8 +19,8 @@ templates/.bmp/.hlp/...) are copied verbatim; only the files listed in CRLF_FILE
 TEXT_EXT files inside the overlays are rewritten, and only their line endings change.
 
 Overlays (step 5) are how you add or replace deliverable files without editing a script:
-drop them into _transform/both/ (ships beside the installer AND inside <INSTALLDIR>) or
-_transform/inner/ (only inside <INSTALLDIR>). Subdirectories are preserved and inner/ wins.
+drop them into _transform/_both/ (ships beside the installer AND inside <INSTALLDIR>) or
+_transform/_inner/ (only inside <INSTALLDIR>). Subdirectories are preserved and _inner/ wins.
 
 Usage:  stage.py [--out DIR]        (default: <repo>/temp/staged)
 Needs the same keystone-engine venv as the patchers -- `run/stage` sorts that out for you.
@@ -32,31 +32,31 @@ sys.path.insert(0, HERE)
 import buildversion
 REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
 SRC = os.path.join(REPO, '_original', 'files')
-BOTH = os.path.join(REPO, '_transform', 'both')
+BOTH = os.path.join(REPO, '_transform', '_both')
 
 # Files shipped as human-readable Windows text: stored LF in the repo, shipped CRLF.
 # (Do NOT add app-data files here -- the INI templates are text the installer rewrites,
 # but readme/license are what a user opens in Notepad.)
 # NOTE: RIPTEL.INI is deliberately absent -- it is in SKIP (see below) and replaced by
-# _transform/inner/RIPtel.ini. RIPSCRIP.INI is copied then overridden by inner/ as well;
+# _transform/_inner/RIPtel.ini. RIPSCRIP.INI is copied then overridden by _inner/ as well;
 # it stays here so the step still works if that overlay is ever removed.
 CRLF_FILES = ['readme.txt', 'RIPSCRIP.INI']
 
 # Overlay trees, applied IN ORDER over the patched payload; later wins. Each is copied
 # verbatim (recursively, preserving subdirectories) except that text files are LF -> CRLF.
-#   _transform/both/  — ships BOTH beside the installer and inside <INSTALLDIR>
-#   _transform/inner/ — ships only inside <INSTALLDIR>
+#   _transform/_both/  — ships BOTH beside the installer and inside <INSTALLDIR>
+#   _transform/_inner/ — ships only inside <INSTALLDIR>
 # Drop a file into either to add or replace anything in the deliverable without touching a
-# script; `inner/` overrides `both/`, and both override the patched _original/ payload.
+# script; `_inner/` overrides `_both/`, and both override the patched _original/ payload.
 #
-# _transform/outer/ is the third sibling and is DELIBERATELY NOT STAGED. Those files ship only
+# _transform/_outer/ is the third sibling and is DELIBERATELY NOT STAGED. Those files ship only
 # beside the installer and are never installed, so adding it to OVERLAYS would be a bug.
-# The distribution zip (still TODO) = generated installer + both/ + outer/; inner/ reaches the
+# The distribution zip (still TODO) = generated installer + _both/ + outer/; _inner/ reaches the
 # user only inside the installer payload.
-OVERLAYS = [os.path.join(BOTH), os.path.join(REPO, '_transform', 'inner')]
+OVERLAYS = [os.path.join(BOTH), os.path.join(REPO, '_transform', '_inner')]
 
 # Copied in by hand because it is generated elsewhere in the repo, not a static overlay file.
-# Applied before the overlays, so an inner/PATCH.txt would still win.
+# Applied before the overlays, so a _inner/PATCH.txt would still win.
 GENERATED_TEXT = {'PATCH.txt': os.path.join(REPO, 'PATCH.md')}   # end-user changelog
 
 # Extensions treated as Windows text in the overlays (LF -> CRLF). Everything else is
@@ -72,7 +72,7 @@ PHO_COUNT_OFF = 0x26
 # (RIPtel.ini and RIPTEL.INI); on Windows that is one file, but on a case-sensitive
 # filesystem two rival copies appear and the app reads whichever matches exactly, which
 # produced stale-settings bugs that looked like rendering faults. Ship exactly one, named
-# the way the app writes it -- _transform/inner/RIPtel.ini.
+# the way the app writes it -- _transform/_inner/RIPtel.ini.
 SKIP = {'.gitkeep', 'RIPTEL.INI'}
 
 
@@ -179,8 +179,8 @@ def main():
     open(p, 'wb').write(bytes(d))
     print("[stage] cleared riptel.pho (%d B header, entry count 0)" % len(d))
 
-    # 5. generated text, then the overlay trees -- both/ first, inner/ last, later wins.
-    #    Anything after this point can be replaced by dropping a file into _transform/inner/.
+    # 5. generated text, then the overlay trees -- _both/ first, _inner/ last, later wins.
+    #    Anything after this point can be replaced by dropping a file into _transform/_inner/.
     for name, src in GENERATED_TEXT.items():
         size, _ = copy_text_or_binary(src, os.path.join(out, name))
         print("[stage] CRLF %s (%d B, from %s)" % (name, size, os.path.relpath(src, REPO)))
@@ -209,7 +209,7 @@ def main():
     assert not os.path.exists(os.path.join(out, 'RIPTEL.INI')), \
         "RIPTEL.INI must not ship -- see SKIP"
     for req in ('RIPtel.ini', 'RIPSCRIP.INI', 'INSTALL.txt'):
-        assert os.path.exists(os.path.join(out, req)), "missing %s (from _transform/inner/)" % req
+        assert os.path.exists(os.path.join(out, req)), "missing %s (from _transform/_inner/)" % req
     print("[stage] checks: no {INSTALLDIR}, no location keys, one INI spelling")
 
     # 7. manifest

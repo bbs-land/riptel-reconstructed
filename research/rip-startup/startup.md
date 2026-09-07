@@ -312,8 +312,8 @@ Fonts referenced by the start-up screen: **Marin** (title + copyright, `MENU.MNU
 ## 10. How to modify the screen in this project
 
 `ICONS\` files are ordinary content, so no patcher work is involved. Drop replacements into
-**`_transform/inner/ICONS/`** and `./run/stage` overlays them onto the payload — subdirectories are
-preserved, `inner/` wins over the stock file, and each overlay is logged with
+**`_transform/_inner/ICONS/`** and `./run/stage` overlays them onto the payload — subdirectories are
+preserved, `_inner/` wins over the stock file, and each overlay is logged with
 `(REPLACES staged file)` so a shadow is never silent. See the overlay table in
 [`../reverse-engineering.md`](../reverse-engineering.md).
 

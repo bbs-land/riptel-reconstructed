@@ -13,6 +13,6 @@ released by Telegrafix, Inc., which ceased operations in 2002 and
 whose principal is understood to be deceased. No successors, heirs,
 or assignees have been identified despite reasonable efforts. The
 original license terms are included unmodified in 
-[license.original.txt](./_transform/both/license.original.txt)
+[license.original.txt](./_transform/_both/license.original.txt)
 and continue to govern the original portions of this work to the
 extent applicable.

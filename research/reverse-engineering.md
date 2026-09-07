@@ -82,15 +82,15 @@ never silent.
 
 | Dir | In the distribution zip | Inside `<INSTALLDIR>` | Staged by `run/stage`? |
 |---|---|---|---|
-| `_transform/both/` | yes | yes | yes, first |
-| `_transform/inner/` | no | yes | yes, last (wins) |
-| `_transform/outer/` | yes | **no** | **no** — never staged, never installed |
+| `_transform/_both/` | yes | yes | yes, first |
+| `_transform/_inner/` | no | yes | yes, last (wins) |
+| `_transform/_outer/` | yes | **no** | **no** — never staged, never installed |
 
-The distribution zip (not built yet — see TODO) is the generated installer plus `both/` plus
-`outer/`. `inner/` reaches the user only inside the installer payload, which is why it is staged
-but not zipped; `outer/` is the mirror case — zipped but never staged.
+The distribution zip (not built yet — see TODO) is the generated installer plus `_both/` plus
+`_outer/`. `_inner/` reaches the user only inside the installer payload, which is why it is staged
+but not zipped; `_outer/` is the mirror case — zipped but never staged.
 
-`both/` currently holds `license.txt` (the project notice, also used as the installer's
+`_both/` currently holds `license.txt` (the project notice, also used as the installer's
 `MUI_PAGE_LICENSE`) and `license.original.txt` (the stock TeleGrafix EULA). Filenames in the overlays
 are shipped verbatim — there is no rename map, so name the source file what it should ship as.
 
@@ -105,17 +105,17 @@ see [`fonts.md`](fonts.md).
 There is **one** payload. `./run/stage` produces it and it is already the ready-to-run form: the
 folder runs from anywhere, survives being moved, and writes nothing outside itself. (Until
 2026-09-07 a second script, `./run/portable`, post-processed `temp/staged/` into a second tree;
-its three outputs now live in `_transform/inner/` and the two trees were byte-identical, so it
+its three outputs now live in `_transform/_inner/` and the two trees were byte-identical, so it
 was removed.)
 
 What makes it portable, and where each piece comes from:
 
-1. **`_transform/inner/RIPtel.ini`** — ships the spelling the EXE *writes*. The stock
+1. **`_transform/_inner/RIPtel.ini`** — ships the spelling the EXE *writes*. The stock
    `RIPTEL.INI` is in `stage.py`'s `SKIP` and never copied: the EXE uses both spellings
    internally, which is one file on Windows but two rival files on a case-sensitive filesystem,
    and the app reads whichever matches exactly (see the filename-case trap).
-2. **`_transform/inner/RIPSCRIP.INI`** — overrides the stock template.
-3. **`_transform/inner/INSTALL.txt`** — added by the overlay.
+2. **`_transform/_inner/RIPSCRIP.INI`** — overrides the stock template.
+3. **`_transform/_inner/INSTALL.txt`** — added by the overlay.
 
 Both INIs ship with the **location keys stripped** — `[setup] Path`, `DownloadDir`, `UploadDir`
 and `[PATHS] DLLPATH`. There is deliberately **no `{INSTALLDIR}` substitution**; the point is that
@@ -125,10 +125,10 @@ no shipped file names a directory at all.
 packaged `Path=C:\RIPtel` re-pins the install: moving the folder then fails with
 *"Can't open help file MESSAGES.HLP"*. Measured — that is exactly how it failed at
 `C:\Apps\RIPtel31`. `stage.py` step 6 asserts on a surviving location key, a leftover
-`{INSTALLDIR}` token, a shipped `RIPTEL.INI`, and the three `inner/` files being present, so none
+`{INSTALLDIR}` token, a shipped `RIPTEL.INI`, and the three `_inner/` files being present, so none
 of this can regress silently.
 
-⚠ `_transform/outer/` is **not** in `temp/staged/`, by design — it ships beside the installer and
+⚠ `_transform/_outer/` is **not** in `temp/staged/`, by design — it ships beside the installer and
 is never installed.
 
 Verified end-to-end: fresh Win7 prefix, unzipped to `C:\RIPtel`, nothing seeded into `%WINDIR%` —
@@ -549,7 +549,7 @@ before the CRLF conversion.) Injection target: overwrite at file 0x3d99c (EULA p
 - `_transform/patch/license.old.bin` — the **original** embedded EULA, byte-exact (file
   0x3d99c → NUL, 31,413 B, CRLF, no NUL). Reference / verification blob.
 - `_transform/patch/license.new.bin` — the **replacement** dialog text (from
-  `_transform/both/license.txt` = the combined ISC + rights notice), already dialog-ready:
+  `_transform/_both/license.txt` = the combined ISC + rights notice), already dialog-ready:
   CRLF, one line per paragraph, 7-bit ASCII, **NUL-terminated**, ~1.3 KB. Fits the original
   slot with room to spare → in-place replacement works; relocate+repoint also fine.
 - The `.new.bin` contains **no title/copyright/contact header**. To show only the new notice,
@@ -907,7 +907,7 @@ ctl3d32 in system32/syswow64.
   line — the corpus does this (`|10000$COMPAT$`, `|10000$DTW$`) — but **nothing may follow it**,
   because a text string argument runs to end of line. The shipped corpus always gives the
   heartbeat its own line (`SHADOW.FN`), which is the convention this project follows.
-- The shipped pacing is a **content overlay**, not a binary patch: `_transform/inner/ICONS/`,
+- The shipped pacing is a **content overlay**, not a binary patch: `_transform/_inner/ICONS/`,
   regenerated by `_transform/scripts/pace_wipes.py <orig-icons> <dest-icons> [min-sec] [max-sec]`
   (always reads `_original/`, so retuning cannot compound). Current target: 0.5 s at `WIPE01`'s
   step count up to 1.5 s at the largest, clamped, scaled on drawing-step count.

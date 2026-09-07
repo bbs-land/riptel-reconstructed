@@ -12,12 +12,12 @@
 #   2. copy _original/files/ in byte-exact, then run both patchers over it
 #      (RIPTEL.EXE, Ripscrip.dll), regenerate the installer's version.nsh from version.json,
 #      normalize line endings, blank the demo phone book
-#   3. overlay _transform/both/  -> temp/staged/
-#   4. overlay _transform/inner/ -> temp/staged/, overwriting
+#   3. overlay _transform/_both/  -> temp/staged/
+#   4. overlay _transform/_inner/ -> temp/staged/, overwriting
 #
 # Overlays are the supported way to add or replace files in the deliverable without touching
-# a script. Subdirectories are preserved, inner/ overrides both/, and both override the
-# patched payload. (_transform/outer/ is NOT staged -- those files ship beside the installer
+# a script. Subdirectories are preserved, _inner/ overrides _both/, and both override the
+# patched payload. (_transform/_outer/ is NOT staged -- those files ship beside the installer
 # only and never get installed.)
 #
 # The patchers need the `keystone-engine` assembler. This script uses, in order:

@@ -59,8 +59,8 @@ git lfs pull
 | `research/`           | Durable RE record: `reverse-engineering.md` (patches, addresses, build+test), `install-findings.md`, `fonts.md` (which font file draws which half of the display — read before touching anything font-related), `cp437-terminal-font.md`, `modal-windows.md`. |
 | `PATCH.md`            | End-user changelog (plain language).                                                                                   |
 | `TODO.md` / `DONE.md` | Open / completed tasks.                                                                                                |
-| `_transform/inner/`   | Overlay shipped inside `<INSTALLDIR>` only — `readme.txt`, `INSTALL.txt`, the portable `RIPtel.ini` / `RIPSCRIP.INI`, and the paced `ICONS/WIPE*.FN`. Applied last, so it wins. |
-| `_transform/both/`    | Overlay shipped both in the zip and inside `<INSTALLDIR>` (`license.txt`, `license.original.txt`).                     |
+| `_transform/_inner/`   | Overlay shipped inside `<INSTALLDIR>` only — `readme.txt`, `INSTALL.txt`, the portable `RIPtel.ini` / `RIPSCRIP.INI`, and the paced `ICONS/WIPE*.FN`. Applied last, so it wins. |
+| `_transform/_both/`    | Overlay shipped both in the zip and inside `<INSTALLDIR>` (`license.txt`, `license.original.txt`).                     |
 | `temp/`               | Build output — `temp/staged/` is the one payload, already portable. **Git-ignored.**                                   |
 
 ## Build

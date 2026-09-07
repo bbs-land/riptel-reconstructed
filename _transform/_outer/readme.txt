@@ -12,6 +12,15 @@
 
                         (Unofficial Patched Release)
 
+INSTALLATION
+------------
+
+Unzip RIPTEL.ZIP to your windows profile/home or C:\ as RIPtel\ and run 
+RIPtel.exe
+
+The inner package is portable and should run correctly from any location as-is.
+The user's Downloads directory is used by default for uploads/downloads.
+
 
 1.0 - WHAT THIS IS
 ------------------

@@ -15,7 +15,7 @@ derived from disassembly. Where a result contradicts the spec it is called out.
 | `tnpal2.py` | the main probe: draws each pattern, changes the palette, **redraws**, screenshotting every stage |
 | `tnpal3.py` | the focused 256-colour follow-up (`M08` reset? `!\|*` reset?) |
 
-To use the bitmap, drop it in the app's `ICONS\` directory (or `_transform/inner/ICONS/` so
+To use the bitmap, drop it in the app's `ICONS\` directory (or `_transform/_inner/ICONS/` so
 `run/stage` installs it) and load it with `!\|1b …TESTPTN.BMP`.
 
 The probes drive the app over local telnet using the **SOH introducer**, so no line-framing

@@ -11,9 +11,9 @@ patched. The bar is "usable as a RIPscrip 2/3 reference", not "fix every 1997 de
 Current build: **RIPTEL.EXE** md5 `a5031238` + **Ripscrip.dll** md5 `8c74f023`, built by the
 patcher scripts from `_original/files/`. `FONTS/RIPscrip.maf` is also generated now
 (`_transform/scripts/make_maf.py`, run from `stage.py`) — it is no longer a verbatim copy. `temp/staged/` is current (`./run/stage`) and carries
-the paced wipes from `_transform/inner/ICONS/`. **There is one payload and it is already portable**
+the paced wipes from `_transform/_inner/ICONS/`. **There is one payload and it is already portable**
 — no `%WINDIR%` step and no directory named in any shipped file; the INIs and `INSTALL.txt` come
-from `_transform/inner/` and `stage.py` asserts the guard rails every build (see
+from `_transform/_inner/` and `stage.py` asserts the guard rails every build (see
 `research/reverse-engineering.md`, "The shipped payload is portable"). `run/portable` was removed
 2026-09-07 once its outputs moved into the overlay and the two trees were byte-identical. ⚠ The frame-pacing work in these two binaries is **not yet
 verified by measurement** — see Performance below before committing them. The **installer** version comes from `version.json`;
@@ -195,14 +195,14 @@ has to deal with it separately (there is nothing in the template to scale).
         `Path` / `DownloadDir` / `UploadDir` / `DLLPATH` at all would **re-pin the install** and
         break if the user moves the folder — the same failure that produced
         "Can't open help file MESSAGES.HLP" during testing. Drop the seeding loop entirely and
-        ship the INIs as `_transform/inner/` already provides them (location keys stripped); see
+        ship the INIs as `_transform/_inner/` already provides them (location keys stripped); see
         `research/install-findings.md` §7.1's superseding note.
       - The installer will install the portable payload as-is (maintainer's call, 2026-09-07) —
         `temp/staged/` is what it packages, unchanged.
-- [ ] **Build the distribution zip** — probably `run/dist`, alongside `run/stage`. Contents: 1. the generated installer (`temp/RIPtel-<VERSION>-setup.exe`) 2. `_transform/both/*` — license.txt, license.original.txt (these ship **both** here and inside
-      `<INSTALLDIR>`, which is what `both/` means) 3. `_transform/outer/*` — files that ship **only** beside the installer and are never
+- [ ] **Build the distribution zip** — probably `run/dist`, alongside `run/stage`. Contents: 1. the generated installer (`temp/RIPtel-<VERSION>-setup.exe`) 2. `_transform/_both/*` — license.txt, license.original.txt (these ship **both** here and inside
+      `<INSTALLDIR>`, which is what `_both/` means) 3. `_transform/_outer/*` — files that ship **only** beside the installer and are never
       installed (currently empty; readme/FILE_ID.DIZ-style files would go here)
-      Note `_transform/inner/*` is deliberately NOT in the zip — it is install-only, and reaches
+      Note `_transform/_inner/*` is deliberately NOT in the zip — it is install-only, and reaches
       the user inside the installer payload. Same LF→CRLF rule as staging (see the overlay table
       in `research/reverse-engineering.md`); the zip should carry CRLF text so it reads correctly
       when unpacked on Windows. Name it to match `version.json` (e.g. `RIPtel-3.1.2-patched.zip`).

@@ -147,7 +147,7 @@ Largest demo scenes, for reference: `SHUTTLE.RIP` 24,862 B, `SAILBOAT.RIP` 19,79
 
 - **No patcher work is possible or needed here.** Changing the start-up screen means editing
   `ICONS\MENU.FN` (or the files it chains), not the binary. That is an ordinary content edit —
-  drop a replacement into `_transform/inner/ICONS/` and `run/stage` will overlay it.
+  drop a replacement into `_transform/_inner/ICONS/` and `run/stage` will overlay it.
 - The only binary-side lever is the `$>menu.fn$` string itself: 10 characters plus NUL at
   `0x449dc8`, so a different start-up scene could be pointed at in place with any name of
   10 characters or fewer (`$>` + name + `$`). Not currently done.
