@@ -28,8 +28,6 @@ also shipped modified — see "Screen transitions" below; they are content, not 
 - **60-day evaluation time-bomb removed.** The expiry countdown was gated behind the
   registration check, so it never triggers; the day counter is also pinned so the
   system clock is never consulted.
-- The first-run license/EULA screen is left as-is (it is a one-time acknowledgement,
-  not an eval limit).
 
 ## Runs on modern Windows
 
