@@ -8,7 +8,7 @@ Entries prefixed **DEFERRED** are decided-not-to-do-now, kept for the evidence r
 per `README.md`, behaviour that only misbehaves under Wine and is fine on native Windows is not
 patched. The bar is "usable as a RIPscrip 2/3 reference", not "fix every 1997 defect".
 
-Current build: **RIPTEL.EXE** md5 `a5031238` + **Ripscrip.dll** md5 `8c74f023`, built by the
+Current build: **RIPTEL.EXE** md5 `0ff8df9e` + **Ripscrip.dll** md5 `8c74f023`, built by the
 patcher scripts from `_original/files/`. `FONTS/RIPscrip.maf` is also generated now
 (`_transform/scripts/make_maf.py`, run from `stage.py`) — it is no longer a verbatim copy. `temp/staged/` is current (`./run/stage`) and carries
 the paced wipes from `_transform/_inner/ICONS/`. **There is one payload and it is already portable**
@@ -42,26 +42,6 @@ nothing inside the binaries does (see Versioning).
         DLL). They are developer diagnostics — captions like `dibBitmapToDIB()`, `show_bmp_file()`,
         and seven that use a **build path** (`C:\src\rip3\dll32\Images\DibShow.cpp`). They
         should never fire in normal use; sweeping them buys nothing for reference/testing work.
-
-- [ ] **DEFERRED — modals not centred / lost behind the main window is a Wine + COSMIC issue.**
-      Measured 2026-09-07; full evidence in `research/modal-windows.md`. Deferred under the
-      "Wine-only misbehaviour is not patched" rule in `README.md`.
-      - **Not** DPI: reproduced identically at 96 DPI (only the box size changes).
-      - **Not** the app: the shipped build sets `DS_CENTER` on **all 34** templates, and Wine
-        already tags the boxes `WM_TRANSIENT_FOR` = main window +
-        `_NET_WM_WINDOW_TYPE_DIALOG`. On a bare `Xephyr` with **no WM** the box is correctly
-        screen-centred.
-      - **It is the WM:** COSMIC's `Smithay X WM` raises the parent over its own transient child,
-        and **rejects** `_NET_WM_STATE_ABOVE` and `_NET_WM_STATE_MODAL` despite advertising both in
-        `_NET_SUPPORTED`. Same WM behaviour that defeated the `snap43` Y pull-up.
-      - ⚠ **`MB_TOPMOST`/`MB_SETFOREGROUND` would not help** — `MB_TOPMOST` is Wine requesting
-        `_NET_WM_STATE_ABOVE`, which this WM ignores. Do not spend a patch on it.
-      - To close: confirm on native Windows (expected fine — a disabled owner flashes its modal and
-        keeps it in front). If so, delete this entry rather than patching anything.
-      - Note for whoever revisits: the comdlg32 dialogs (`PrintDlgA` `0x40cf51`,
-        `GetOpenFileNameA` `0x418a66`, `GetSaveFileNameA` `0x418a5f`, all reached via `ff25`
-        thunks) place themselves from their owner field and are outside the `DS_CENTER`
-        pass entirely, so they could never have been fixed that way.
 
 ## Performance
 
@@ -473,6 +453,26 @@ not high priority.
         the *pattern* of corruption between two single runs proves nothing — compare invariants
         (the pinned offset) or run many trials. And full-window `get_image` polling is ~5 MB per
         sample and does perturb timing; sample a thin strip when the timing matters.
+
+- [ ] **modals not centred / lost behind the main window is a Wine + COSMIC issue.**
+      Measured 2026-09-07; full evidence in `research/modal-windows.md`. Deferred under the
+      "Wine-only misbehaviour is not patched" rule in `README.md`.
+      - **Not** DPI: reproduced identically at 96 DPI (only the box size changes).
+      - **Not** the app: the shipped build sets `DS_CENTER` on **all 34** templates, and Wine
+        already tags the boxes `WM_TRANSIENT_FOR` = main window +
+        `_NET_WM_WINDOW_TYPE_DIALOG`. On a bare `Xephyr` with **no WM** the box is correctly
+        screen-centred.
+      - **It is the WM:** COSMIC's `Smithay X WM` raises the parent over its own transient child,
+        and **rejects** `_NET_WM_STATE_ABOVE` and `_NET_WM_STATE_MODAL` despite advertising both in
+        `_NET_SUPPORTED`. Same WM behaviour that defeated the `snap43` Y pull-up.
+      - ⚠ **`MB_TOPMOST`/`MB_SETFOREGROUND` would not help** — `MB_TOPMOST` is Wine requesting
+        `_NET_WM_STATE_ABOVE`, which this WM ignores. Do not spend a patch on it.
+      - To close: confirm on native Windows (expected fine — a disabled owner flashes its modal and
+        keeps it in front). If so, delete this entry rather than patching anything.
+      - Note for whoever revisits: the comdlg32 dialogs (`PrintDlgA` `0x40cf51`,
+        `GetOpenFileNameA` `0x418a66`, `GetSaveFileNameA` `0x418a5f`, all reached via `ff25`
+        thunks) place themselves from their owner field and are outside the `DS_CENTER`
+        pass entirely, so they could never have been fixed that way.
 
 ## To Review
 

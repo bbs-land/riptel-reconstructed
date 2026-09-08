@@ -10,7 +10,7 @@ original binaries.
 
 | File | Original MD5 | Patched MD5 | What changed |
 |------|--------------|-------------|--------------|
-| `RIPTEL.EXE`   | `3e343f33…` | `a5031238…` | registration, time-bomb, windowed launch, nag, dialogs, license text, telnet fixes, mouse-pointer size, portable settings, no startup licence/tips screens, default folders |
+| `RIPTEL.EXE`   | `3e343f33…` | `0ff8df9e…` | registration, time-bomb, windowed launch, nag, dialogs, license text, telnet fixes, mouse-pointer size, portable settings, no startup licence/tips screens, default folders, RIPscrip-file open fixes |
 | `Ripscrip.dll` | `bade8b1f…` | `8c74f023…` | smooth scaling, mouse-pointer size, frame pacing, 80×25 text, font-scale + edge fixes, portable settings, stage-space fixes, CP437 terminal font |
 | `Ctl3d32.dll`  | (v2.31)     | `656243be…` | loads from the app folder instead of the Windows system dir |
 
@@ -111,6 +111,25 @@ also shipped modified — see "Screen transitions" below; they are content, not 
   "Screen transitions" below.)
 - **The original's "Video Configuration Suggestion" warning is suppressed** — it appeared on any
   high-resolution display and had no bearing on this build.
+
+## Opening a RIPscrip file
+
+- **The stray dialog before the file picker is gone.** Choosing File > Open > RIPscrip file put up
+  a small box captioned "Text" reading "Text Mesage" (sic) that had to be dismissed before the
+  picker appeared. It was unfinished placeholder code left in the shipping build — it asked
+  nothing and its answer was discarded — so it has been removed. The genuine warning about
+  RIPscrip graphics being switched off is unaffected.
+- **The screen is cleared before a file is loaded.** The program used to redraw the *current*
+  screen immediately before reading the new file, so artwork landed on top of whatever was already
+  there. It now performs the RIPscrip reset first — the same clean slate a file gets at the start
+  of a session — so each file draws exactly as its author intended.
+- **SAUCE metadata no longer shows up as garbage.** Much BBS-era artwork carries a SAUCE record
+  glued to the end of the file: a small block of information about the piece (title, author,
+  group, date) and sometimes a few comment lines. It is a note *about* the artwork, not part of
+  it, and the program used to feed it to the renderer along with the picture, producing stray
+  characters and marks at the end. It is now trimmed off before the artwork is drawn.
+  - This applies **only to files you open yourself.** Artwork arriving from a BBS, and files
+    pulled in by a RIPscrip script, are untouched.
 
 ## Screen transitions
 

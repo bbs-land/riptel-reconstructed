@@ -78,6 +78,31 @@ def build(src, dst):
     # ---- 3) suppress high-res performance nag ----
     patch(T(0x409e07), bytes([0x7c, 0x4b]), bytes([0xeb, 0x4b]), "video-nag jl->jmp")
 
+    # 3d) File > Open > RIPscrip file pops a stray "Text Mesage" box (sic -- one 's') before the
+    #     file picker: MessageBoxA(GetFocus(), "Text Mesage", "Text", MB_ICONQUESTION) at the very
+    #     top of the handler @0x40610c. Body and caption are both placeholders and the result is
+    #     discarded, so it is leftover debug code that shipped. NOP the whole call.
+    #     Nothing branches into the range -- the two jumps in this handler (0x406130 -> 0x40614d
+    #     and 0x40614b -> 0x4061ac) both land outside it -- so a flat NOP fill is safe. The
+    #     genuine "RIPscrip graphics are not currently enabled" warning right after it is KEPT.
+    DBGBOX = bytes.fromhex('6a20'                    # push MB_ICONQUESTION
+                           '68f4e94300'              # push "Text"
+                           '68e8e94300'              # push "Text Mesage"
+                           'ff15a8b84500'            # call GetFocus
+                           '50'                      # push eax
+                           'ff15f4b94500')           # call MessageBoxA
+    patch(T(0x406110), DBGBOX, b'\x90' * len(DBGBOX), "stray 'Text Mesage' box -> nop")
+
+    # 3e) ...and the same handler calls RIP_Redisplay(inst) immediately before RIP_ProcessFile,
+    #     which merely re-presents the screen that is about to be replaced -- so a loaded file
+    #     lands on top of whatever was already drawn. Point that call at RIP_FullReset instead:
+    #     same cdecl(inst) shape, same 14 bytes, so it is a 4-byte rel32 swap and nothing shifts.
+    #     RIP_FullReset is the engine's `!|*` (RIP_RESET_WINDOWS) -- clears the canvas and
+    #     restores the default palette/windows/font state, which is the state a standalone .RIP
+    #     expects. Both are already imported (Redisplay IAT 0x45b7b8, FullReset IAT 0x45b848).
+    patch(T(0x406195), bytes.fromhex('e87e5e0100'), bytes.fromhex('e8265f0100'),
+          "open-RIP: Redisplay -> FullReset")
+
     # ---- 3a) never show the "Did you know..." tips dialog at startup ----
     #   Startup runs:
     #       0x409d5d  cmp dword ptr [0x44fb88], 0   ; the ShowTips global
@@ -993,15 +1018,173 @@ def build(src, dst):
     WPS = (GPS + len(b7) + 3) & ~3
     b8 = prof_wrap(4, 0x45b6a4, WPS)           # WritePrivateProfileStringA
 
+    # sauce_open: strip a SAUCE record before the engine sees a directly-opened .RIP file.
+    #   SAUCE (acid.org, rev 5) appends metadata to art files:
+    #       [content][0x1A EOF][optional COMNT block][128-byte record]
+    #   The record is the last 128 bytes ("SAUCE" + "00"); byte 104 is the comment-line count,
+    #   giving a comment block of 5 + n*64 bytes. The correct cut is the **EOF character**, not
+    #   the record start -- cutting at the record would leave the comment block and the 0x1A in
+    #   the stream. It is content metadata, not application data, so the renderer must not see it.
+    #   Without this the trailing bytes are drawn as garbage.
+    #
+    #   ⚠ SCOPE (maintainer's call): direct File > Open only -- NOT the wire, NOT RIPscrip
+    #   includes. That falls out naturally: RIP_ProcessFile has exactly ONE call site in the EXE
+    #   (0x4061a4, this handler), the telnet stream goes through RIP_ProcessBuffer (0x405bf3,
+    #   0x41f325), and `$>FILE$` includes are resolved inside Ripscrip.dll and never reach the
+    #   export. So patching this one call site cannot leak into the other paths.
+    #
+    #   Falls back to the stock RIP_ProcessFile whenever there is no SAUCE record or anything
+    #   goes wrong, so ordinary files keep the original code path byte for byte.
+    #   Conventions verified against the DLL, not the call sites (the push order is misleading):
+    #     RIP_ProcessFile(inst, filename)        cdecl  -- thunk 0x41c012
+    #     RIP_ProcessBuffer(inst, buffer, len)   cdecl  -- thunk 0x41bfe8, args read at
+    #                                                   [ebp+8]/[ebp+0xc]/[ebp+0x10]
+    SO = (WPS + len(b8) + 3) & ~3
+    sauce_open = """
+        push ebp
+        mov  ebp, esp
+        sub  esp, 0x98
+        push ebx
+        push esi
+        push edi
+        push 0
+        push 0
+        push 3
+        push 0
+        push 1
+        push 0x80000000
+        push dword ptr [ebp+12]
+        call dword ptr [0x45b7ac]
+        mov  dword ptr [ebp-0x84], eax
+        cmp  eax, -1
+        je   so_fallback
+        push 2
+        push 0
+        push 0
+        push eax
+        call dword ptr [0x45b7a4]
+        mov  dword ptr [ebp-0x88], eax
+        cmp  eax, 0x80
+        jb   so_close
+        sub  eax, 0x80
+        push 0
+        push 0
+        push eax
+        push dword ptr [ebp-0x84]
+        call dword ptr [0x45b7a4]
+        push 0
+        lea  eax, [ebp-0x94]
+        push eax
+        push 0x80
+        lea  eax, [ebp-0x80]
+        push eax
+        push dword ptr [ebp-0x84]
+        call dword ptr [0x45b7a8]
+        test eax, eax
+        je   so_close
+        cmp  dword ptr [ebp-0x94], 0x80
+        jne  so_close
+        cmp  dword ptr [ebp-0x80], 0x43554153
+        jne  so_close
+        cmp  byte ptr [ebp-0x7c], 0x45
+        jne  so_close
+        mov  eax, dword ptr [ebp-0x88]
+        sub  eax, 0x80
+        mov  dword ptr [ebp-0x8c], eax
+        movzx ecx, byte ptr [ebp-0x18]
+        test ecx, ecx
+        jz   so_nocomnt
+        shl  ecx, 6
+        add  ecx, 5
+        sub  eax, ecx
+        jbe  so_close
+        mov  dword ptr [ebp-0x8c], eax
+    so_nocomnt:
+        mov  eax, dword ptr [ebp-0x8c]
+        test eax, eax
+        jz   so_close
+        dec  eax
+        push 0
+        push 0
+        push eax
+        push dword ptr [ebp-0x84]
+        call dword ptr [0x45b7a4]
+        push 0
+        lea  eax, [ebp-0x94]
+        push eax
+        push 1
+        lea  eax, [ebp-0x80]
+        push eax
+        push dword ptr [ebp-0x84]
+        call dword ptr [0x45b7a8]
+        cmp  byte ptr [ebp-0x80], 0x1a
+        jne  so_havecut
+        dec  dword ptr [ebp-0x8c]
+    so_havecut:
+        mov  eax, dword ptr [ebp-0x8c]
+        test eax, eax
+        jz   so_close
+        push eax
+        push 0
+        call dword ptr [0x45b688]
+        test eax, eax
+        je   so_close
+        mov  dword ptr [ebp-0x90], eax
+        push 0
+        push 0
+        push 0
+        push dword ptr [ebp-0x84]
+        call dword ptr [0x45b7a4]
+        push 0
+        lea  eax, [ebp-0x94]
+        push eax
+        push dword ptr [ebp-0x8c]
+        push dword ptr [ebp-0x90]
+        push dword ptr [ebp-0x84]
+        call dword ptr [0x45b7a8]
+        test eax, eax
+        je   so_freeclose
+        push dword ptr [ebp-0x84]
+        call dword ptr [0x45b6c4]
+        push dword ptr [ebp-0x94]
+        push dword ptr [ebp-0x90]
+        push dword ptr [ebp+8]
+        call %d
+        add  esp, 12
+        push dword ptr [ebp-0x90]
+        call dword ptr [0x45b68c]
+        jmp  so_done
+    so_freeclose:
+        push dword ptr [ebp-0x90]
+        call dword ptr [0x45b68c]
+    so_close:
+        push dword ptr [ebp-0x84]
+        call dword ptr [0x45b6c4]
+    so_fallback:
+        push dword ptr [ebp+12]
+        push dword ptr [ebp+8]
+        call %d
+        add  esp, 8
+    so_done:
+        pop  edi
+        pop  esi
+        pop  ebx
+        mov  esp, ebp
+        pop  ebp
+        ret
+    """ % (0x41bfe8, 0x41c012)
+    b9 = bytes(ks.asm(sauce_open, SO)[0])
+
     pad4 = b'\x90' * (ED - (LC + len(b4)))
     pad4b = b'\x90' * (LF - (ED + len(b4b)))
     pad4c = b'\x90' * (BI - (LF + len(b4c)))
     pad5 = b'\x90' * (GPI - (BI + len(b5)))
     pad6 = b'\x90' * (GPS - (GPI + len(b6)))
     pad7 = b'\x90' * (WPS - (GPS + len(b7)))
+    pad8 = b'\x90' * (SO - (WPS + len(b8)))
 
     code = (b1 + pad1 + b2 + pad2 + b3 + pad3 + b4 + pad4 + b4b + pad4b + b4c + pad4c
-            + b5 + pad5 + b6 + pad6 + b7 + pad7 + b8)
+            + b5 + pad5 + b6 + pad6 + b7 + pad7 + b8 + pad8 + b9)
     assert len(code) <= 0xF00, "code overruns the string constants at +0xF00"
     # string constants at fixed offsets referenced by create_stub's DPI-aware injection
     blob = code + b'\x00' * (0xF00 - len(code))
@@ -1103,6 +1286,14 @@ def build(src, dst):
             (0x40dc4e, 0x448cd4, DLDIR_BUF,  "UploadDir default -> Downloads")):
         patch(T(site), b'\x68' + oldptr.to_bytes(4, 'little'),
               b'\x68' + newptr.to_bytes(4, 'little'), what)
+
+    # Route the single File > Open > RIPscrip file call through sauce_open. Only this site: the
+    # wire path uses RIP_ProcessBuffer, and RIPscrip `$>FILE$` includes never leave the DLL, so
+    # SAUCE stripping cannot leak into either.
+    patch(T(0x4061a4),
+          b'\xe8' + struct.pack('<i', 0x41c012 - (0x4061a4 + 5)),
+          b'\xe8' + struct.pack('<i', SO - (0x4061a4 + 5)),
+          "open-RIP: ProcessFile -> sauce_open")
 
     # redirect main-window CreateWindowExA (0x409900) -> create-stub (BASE is already a runtime VA)
     rel = (BASE - (0x409900 + 5)) & 0xffffffff

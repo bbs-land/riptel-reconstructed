@@ -194,8 +194,21 @@ Traps, each of which cost real time:
 - ⚠ **Synthetic mouse input does NOT reach the RIP engine.** XTEST moves the pointer (verified with
   `query_pointer` — the position really changes) but the engine never reacts: a hover over a menu
   button renders a **pixel-identical** frame, so there is no rollover hint and clicks do nothing.
-  Keyboard XTEST *does* work (Alt+Enter, dialog Return). Consequence: anything needing in-scene
-  interaction — Demos navigation, button/port-capture paths, the transition wipes — **cannot be
+  ⚠ **Corrected 2026-09-07: keyboard XTEST does NOT work either.** An earlier version of this
+  note claimed it did (Alt+Enter, dialog Return). Re-measured against the shipped build: with X
+  input focus **confirmed on the app window** (`get_input_focus` returns it, after both
+  `set_input_focus` and an EWMH `_NET_ACTIVE_WINDOW` message), synthetic keys produce **zero**
+  pixel change and zero effect --
+  menu activation (Alt+F), the `Alt+I` accelerator (command 13, Open RIPscrip file), and the
+  documented **Alt+Enter full-screen control all do nothing** (window stays 1280x998).
+  So the app cannot be driven synthetically at all -- not mouse, not keyboard, not menus, not
+  accelerators. Drive the EWMH route for maximise/restore (see the CLAUDE.md note) and hand
+  everything else to a human.
+  ⚠⚠ **This invalidates a whole class of "test" — beware.** A harness that opens files this way
+  reports success while doing nothing: the app stays alive because nothing happened, and a
+  screenshot shows whatever the human last loaded. Always assert that the action *changed
+  something* (diff two frames, check a window geometry) before reading any result from it.
+  Consequence: anything needing in-scene interaction — Demos navigation, button/port-capture paths, the transition wipes — **cannot be
   driven from this harness** and has to be handed to a human. Do not read "nothing happened" as
   evidence about the code; check whether the input arrived at all first.
 - ⚠ **Small-screen / fallback-window testing: use a nested X server.** `Xephyr :2 -screen 1024x768`
@@ -636,6 +649,61 @@ overview: [`fonts.md`](fonts.md).
 - MAF loader `0x1002d744` — builds `"%s\\FONTS\\%s"` (`0x100790f8`) + `"RIPSCRIP.MAF"`
   (`0x1007f234`, the only standalone occurrence; the other 11 are tails of error strings).
   Its own gate `cmp word ptr [ebp+0x14], 5` is the **font index 0-4**, not a resolution.
+
+## File > Open > RIPscrip file — the three fixes in one handler (`0x40610c`)
+
+All three live in the single "open a RIPscrip file" handler. Verified working by the maintainer
+2026-09-07 (screen clears, SAUCE not rendered, several files loaded in a row without incident).
+
+1. **Stray placeholder box removed.** The handler opened with
+   `MessageBoxA(GetFocus(), "Text Mesage", "Text", MB_ICONQUESTION)` — body and caption both
+   placeholders, result discarded: debug code that shipped. NOP'd, 25 bytes @`0x406110`
+   (file `0x005510`).
+   ⚠ The typo is why it is not in `MESSAGES.HLP` and why searching for "Text Message" finds
+   nothing — the literal is `Text Mesage`, one `s`, at `.data` `0x43e9e8`.
+   The real *"RIPscrip graphics are not currently enabled"* Yes/No warning after it is KEPT.
+2. **`RIP_Redisplay` -> `RIP_FullReset`** @`0x406195` (file `0x005595`). The handler re-presented
+   the screen it was about to draw over, so a loaded file landed on top of the old one. Both are
+   `cdecl(inst)`, so it is a 4-byte rel32 swap — thunks `0x41c018` -> `0x41c0c0`. FullReset is the
+   engine's `!|*`.
+3. **SAUCE stripped — `sauce_open` stub**, redirecting the `call` @`0x4061a4` (file `0x0055a4`).
+
+### SAUCE and why the scope is what it is
+
+SAUCE (acid.org rev 5) appends metadata to art files:
+`[content][0x1A EOF][optional COMNT block][128-byte record]`. The record is the last 128 bytes
+(`SAUCE` + `00`); byte 104 is the comment-line count, so the block is `5 + n*64` bytes.
+**Cut at the EOF byte, not at the record start** — cutting at the record leaves the comment block
+and the `0x1A` in the stream.
+
+⚠ **Do not trust the `FileSize` field** (offset 90). Measured over the maintainer's 2,186-file
+corpus: 1,428 carry SAUCE, and **59 (4.1%) have an impossible `FileSize`** — 13 are all zeros,
+others are ASCII spaces. Deriving the cut from the EOF marker matched the field on all 1,350
+files where the field is sane, and is right on the ones where it is not. Two files legitimately
+end `#|#\r\n` + `0x1A`, i.e. the EOF byte really is there and stripping it is correct.
+
+⚠ **SCOPE (maintainer's call): direct File > Open only — NOT the wire, NOT RIPscrip includes.**
+This is free rather than costly, because of the call graph:
+`RIP_ProcessFile` has **exactly one** EXE call site (`0x4061a4`, this handler); the telnet stream
+goes through `RIP_ProcessBuffer` (`0x405bf3`, `0x41f325`); and `$>FILE$` includes are resolved
+**inside** `Ripscrip.dll` and never reach the export. Patching the one call site therefore cannot
+leak into the other paths, with no filtering logic.
+
+⚠ **Read the conventions off the DLL, not the call sites.** The push order at the call sites reads
+as `RIP_ProcessBuffer(inst, len, buffer)`. It is actually **`(inst, buffer, length)`** —
+`[ebp+8]`/`[ebp+0xc]`/`[ebp+0x10]` at `0x100057a2`. Trusting the push order passes a length where
+a pointer belongs. Both exports are plain `cdecl` (`ret`, caller cleans); the `add esp, 0xc` after
+the ProcessBuffer call is one instruction later than you expect, which is easy to miss.
+
+The stub falls back to the stock `RIP_ProcessFile` whenever there is no SAUCE record or anything
+fails, so ordinary files keep the original path. APIs used are all already imported: CreateFileA
+`0x45b7ac`, SetFilePointer `0x45b7a4` (also used for the size, since GetFileSize is not imported),
+ReadFile `0x45b7a8`, CloseHandle `0x45b6c4`, GlobalAlloc/Free `0x45b688`/`0x45b68c`.
+
+### Accelerators
+
+`Alt+I` (accelerator table command **13**) opens this handler directly — matches the label on the
+menu item. Full table: 33 entries, dumpable from RT_ACCELERATOR.
 
 ## `$COLORS$` 32-bit overflow (Ripscrip.dll) — patch N
 
