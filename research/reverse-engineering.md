@@ -43,6 +43,11 @@ Companion documents in `./rip-startup/`:
   level, hardcoded as `RIPVER` in `patch_ripscrip.py`. Same for the app's own `"3.1"` literal,
   which is currently left at stock. See the Versioning section of `../TODO.md`.
 - **keystone venv:** `python3 -m venv <SCRATCH>/venv && <SCRATCH>/venv/bin/pip install keystone-engine`.
+  ⚠ On Ubuntu 26.04 (python 3.14) this fails — `ensurepip` is not shipped, so `python3 -m venv`
+  cannot bootstrap pip without `sudo apt install python3.14-venv`. Use `uv` instead (already on
+  PATH, no sudo):
+  `uv venv --python 3.14 <SCRATCH>/venv && VIRTUAL_ENV=<SCRATCH>/venv uv pip install keystone-engine python-xlib pillow`.
+  Then drive the build with `RIPTEL_PYTHON=<SCRATCH>/venv/bin/python RIPTEL_NO_VENV=1 ./run/stage`.
 - **Disassembly:** `objdump -d` of the `_original/files/` binaries (AT&T). Note objdump misaligns in
   a few data-adjacent spots (e.g. around 0x10065431) — disassemble from the exact file
   offset there.
@@ -57,6 +62,40 @@ Companion documents in `./rip-startup/`:
   - Older layout, still on disk: `…/remote-imaging-protocol (original)/version/3.x/ripscrip/`
     (numbered `01-`…`22-`). Earlier notes in this file cite `11-level-1-commands.md`,
     `12-level-2-commands.md` and `14-host-commands.md` — those are this tree, not the one above.
+
+
+### Bootstrapping a bare machine (no Wine at all)
+
+Done 2026-09-30 on a fresh Ubuntu 26.04 install. There is **no system Wine** and the Bottles
+flatpak ships no runner until it has been launched once, so `~/.var/app/com.usebottles.bottles`
+may not exist at all. Do not `apt install wine` — the documented runner is a specific build and
+can be dropped in by hand, no sudo and no Bottles GUI run required:
+
+```
+R=~/.var/app/com.usebottles.bottles/data/bottles/runners
+mkdir -p "$R" && cd "$R"
+curl -sSL -o soda.tar.xz \
+  https://github.com/bottlesdevs/wine/releases/download/soda-11.0-5/soda-11.0-5-x86_64.tar.xz
+tar -xf soda.tar.xz && rm soda.tar.xz
+mv soda-11.0-5-x86_64 soda-11.0-5     # Bottles expects the bare runner name, tarball adds -x86_64
+"$R/soda-11.0-5/bin/wine" --version   # wine-experimental...11.0...( TkG Plain )
+```
+The 155 MB tarball is still published. Prefix setup is then just `wineboot -u`, then
+`reg add 'HKCU\Software\Wine' /v Version /d win7`, `LogPixels`=192 (`0xc0`) under **both**
+`HKCU\Software\Wine\Fonts` and `HKCU\Control Panel\Desktop`, delete
+`ctl3d32.dll` from `system32`+`syswow64`, and copy `temp/staged/` into
+`%LocalAppData%\Programs\RIPtel`.
+
+⚠ **Display and tooling differ from the notes below.** This machine has only `:0` (the old one
+had `:1`), and **ImageMagick is not installed** — `import`/`convert` are gone, so `shot.sh` must be
+rebuilt on `python-xlib` + `pillow` (`w.get_image(...)` → `Image.frombytes("RGB", ..., "BGRX")`).
+Wine windows report WM_CLASS `steam_proton`, so match on the window **name** (`RIPtel (No
+Connection)`) when looking the window up.
+
+Sanity check that the whole toolchain is intact: `./run/stage` must reproduce
+`RIPTEL.EXE` md5 `0ff8df9e…` and `Ripscrip.dll` md5 `8c74f023…`, and a launch must come up
+windowed at **1280×997** (3440×1440 screen) on the button menu with no licence/nag/tips box.
+
 
 ## Building the deliverable — `./run/stage`
 
@@ -150,8 +189,11 @@ APP="$WINEPREFIX/drive_c/users/$USER/AppData/Local/Programs/RIPtel"
 cp out/RIPTEL.EXE "$APP/"; cp out/Ripscrip.dll "$APP/"
 cd "$APP"; setsid "$R/bin/wine" RIPTEL.EXE "telnet://vert.synchro.net" </dev/null &
 ```
-- INIs must be seeded (path-substituted) into `$WINEPREFIX/drive_c/windows/RIPTEL.INI` &
-  `RIPSCRIP.INI` — replace `{INSTALLDIR}` with **python str.replace, NOT sed** (backslashes).
+- ⚠ **Do NOT seed INIs into `%WINDIR%`** — that instruction was for the pre-portable build and is
+  now wrong. The payload ships `RIPtel.ini` / `RIPSCRIP.INI` beside `RIPTEL.EXE` and the patched
+  profile wrappers resolve them there; `{INSTALLDIR}` no longer exists (`stage.py` asserts its
+  absence). Just copy `temp/staged/` into the app dir. Verified again 2026-09-30: after a run the
+  app had written its own `RIPtel.ini` next to the EXE and `%WINDIR%` held no RIPtel/RIPscrip INI.
 - Prefer the `telnet://host` launch arg over typing (shared-display keystrokes collide).
 - Headless-test caveats: `xdotool`/`wmctrl` are not installed (use `xwininfo`/`xprop`/`import`
   + XTEST helpers). `import -window` does NOT capture the OS mouse cursor. XResizeWindow
@@ -168,7 +210,7 @@ inventory and the gotchas. Rebuild as needed.
 |---|---|
 | `run.sh [telnet://host]` | launch the app in a prefix on `DISPLAY=:1`; prefer the URL arg over typing |
 | `kill.sh` | `wineserver -k` per prefix — see the trap below |
-| `freshprefix.sh <prefix> <payload>` | clean Win7 prefix at 192 DPI, `ctl3d32` deleted from `system32`+`syswow64`, payload into `%LocalAppData%\Programs\RIPtel`, INIs seeded into `%WINDIR%` |
+| `freshprefix.sh <prefix> <payload>` | clean Win7 prefix at 192 DPI, `ctl3d32` deleted from `system32`+`syswow64`, payload into `%LocalAppData%\Programs\RIPtel`. **No INI seeding** — the payload is portable (see Build + test) |
 | `shot.sh <out.png>` | screenshot the main window — look the window id up **each time**, it changes per run |
 | `xin.py` | XTEST input (`move/click/press/release/key/type/find/activate/resize`), needs `python-xlib` |
 | `sweep.py <winid>` | XTEST-sweeps the pointer across canvas + menu bar and logs every distinct **mouse cursor** the X server displays (size, hotspot, pixel md5) via XFixes `get_cursor_image` — the only way to measure the OS cursor, which `import` cannot capture reliably. Hotspots identify the exact RT_CURSOR resource |
