@@ -187,13 +187,15 @@ has to deal with it separately (there is nothing in the template to scale).
       in `research/reverse-engineering.md`); the zip should carry CRLF text so it reads correctly
       when unpacked on Windows. Name it to match `version.json` (e.g. `RIPtel-3.1.2-patched.zip`).
       Blocked on the installer actually compiling (item above).
-- [ ] Convert `RIPTEL.HLP` → `docs/RIPTEL.html` (standalone: html/head/body; inline image assets
-      as `data:` URLs). **This is the only one of the three `.HLP` files that is actually WinHelp**
-      (magic 0x00035f3f, 347 KB, internal files `|SYSTEM |TOPIC |FONT |CTXOMAP |KWBTREE |KWDATA
-|KWMAP |TTLBTREE`). Needs a real WinHelp reader: B+tree directory → `|TOPIC` (LZ77 +
-      phrase compression) → RTF-ish topic text → `|bm*` bitmaps. No decompiler is installed
-      (`helpdeco` absent, `nsis`/`innoextract`-style tooling absent); either add one or write the
-      reader. Not started — a half-working converter is worse than none.
+- [ ] Point Help at `riptel.help.html` (the converted manual — see DONE). Windows 10/11 have no
+      WinHelp viewer, so every Help path is dead there today. Remaining:
+      - installer: `riptel.nsi:137` Start-menu shortcut runs `winhlp32.exe RIPTEL.HLP`; point it at
+        `$INSTDIR\riptel.help.html` instead.
+      - app: the 51 `WinHelpA` call sites (`research/modal-windows.md`) — Contents/Index → the page,
+        "Search for help on…" (`HELP_KEY ""` @`0x407b95`, a silent no-op under Wine) → `#search`,
+        `HELP_CONTEXT n` → `#ctx-n` (every `|CTXOMAP` id is an anchor). Needs a ShellExecute
+        wrapper patch; note ShellExecute on a plain file path drops `#fragment`.
+      - content: the "Registration Information" topic still describes the 60-day evaluation.
 - [x] ~~Convert `RIPSCRIP.HLP` → `docs/RIPSCRIP.html`~~ — **premise was wrong, dropped.**
       `RIPSCRIP.HLP` and `MESSAGES.HLP` are _not_ WinHelp and are not user-facing documentation:
       they are TeleGrafix "RIPscrip Help File Resource" indexed **string tables** (same container
