@@ -39,12 +39,14 @@ long-term belongs in `research/` (or `PATCH.md` for user-facing changes).
 - `temp/staged/` — intended deliverable. NOTE: as of now it still holds the OLD pre-scaling
   binaries; the current patched EXE/DLL have not been copied in yet (see TODO "Deliverable").
 - **`run/` — the checked-in command scripts. Use these; do not re-invent them in scratch.**
-  `run/stage` builds the payload. `run/wine-setup` installs the pinned Wine runner
-  (`soda-11.0-5`) with no sudo and no Bottles GUI; `run/wine-prefix` builds a clean Win7/192-DPI
-  prefix in `temp/wine/prefix` and installs the payload; `run/wine-run` launches;
-  `run/wine-shot` screenshots; `run/wine-kill` stops. Knobs are in `run/wine-env.sh`
+  `run/stage` builds the payload. `run/wine-up [--fresh] [telnet://host]` is the one Wine
+  entry point: it installs the pinned runner (`soda-11.0-5`, no sudo, no Bottles GUI), stages,
+  builds the Win7/192-DPI prefix in `temp/wine/prefix`, syncs changed binaries into it — each
+  only if needed — then launches. The individual steps live in `run/lib/wine/`
+  (`setup.sh`, `prefix.sh`, `run.sh`); `run/lib/wine/shot.sh` screenshots,
+  `run/lib/wine/kill.sh` stops. Knobs are in `run/lib/wine/env.sh`
   (`RIPTEL_WINEPREFIX`, `RIPTEL_DISPLAY`, `RIPTEL_PAYLOAD`, `RIPTEL_PYTHON`).
-  **Coming in fresh on a new machine, run `./run/wine-setup` first** — the full bootstrap,
+  **Coming in fresh on a new machine, run `./run/wine-up`** — the full bootstrap,
   including the one-line `apt install`, is in `research/reverse-engineering.md`
   ("Bootstrapping a bare machine").
 - `PATCH.md` (repo root) — the end-user changelog (what changed, plain language).
@@ -71,14 +73,14 @@ terminal region, and packaging (copy current binaries to `temp/staged/`, build t
 installer, HLP→HTML). See `DONE.md` / `TODO.md`.
 
 Build + test commands and the Wine setup are in `research/reverse-engineering.md`; the
-commands themselves are `run/wine-*` (above).
+commands themselves are `run/wine-up` and `run/lib/wine/*` (above).
 The user watches the live app and gives feedback in real time — prefer the `telnet://host`
 launch arg over typing (shared-display keystrokes collide). **This machine has only
 `DISPLAY=:0`** (older notes say `:1`, which was the previous box); override with
 `RIPTEL_DISPLAY` if that changes.
 
 Note: the prefix must be 192 DPI, not the default (unset, 96), so it shows decently on
-modern, higher-resolution displays. `run/wine-prefix` sets this; if you build a prefix by
+modern, higher-resolution displays. `run/lib/wine/prefix.sh` sets this; if you build a prefix by
 hand, set `LogPixels` under both `HKCU\Software\Wine\Fonts` and `HKCU\Control Panel\Desktop`.
 
 When running the **stock (unpatched)** binaries for a baseline, the registration nag

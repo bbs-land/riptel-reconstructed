@@ -9,9 +9,9 @@ Window ids change on every run, so this always looks the window up fresh. Wine r
 WM_CLASS as `steam_proton`, NOT anything RIPtel-ish -- match on the window NAME
 ("RIPtel (No Connection)").
 
-  wine-shot.py                 list viewable top-levels
-  wine-shot.py out.png         capture the largest RIPtel window
-  wine-shot.py out.png --name connecting
+  shot.py                 list viewable top-levels
+  shot.py out.png         capture the largest RIPtel window
+  shot.py out.png --name connecting
 """
 import sys
 from Xlib import display, X

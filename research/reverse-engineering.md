@@ -64,22 +64,27 @@ Companion documents in `./rip-startup/`:
     `12-level-2-commands.md` and `14-host-commands.md` — those are this tree, not the one above.
 
 
-### Bootstrapping a bare machine — `./run/wine-*`
+### Bootstrapping a bare machine — `./run/wine-up`
 
 **The scripts are the recipe; this section is the why.** They are checked in, idempotent, and
 derive the repo root from their own location, so they work in any clone and any session:
 
 ```
 sudo apt install imagemagick xdotool wmctrl xserver-xephyr python3.14-venv python3-xlib nsis
-./run/wine-setup      # fetch + install the pinned Bottles runner (no sudo, skips if present)
-./run/stage           # build temp/staged/ from _original/files/
-./run/wine-prefix     # clean Win7 prefix @192 DPI + payload  (DESTRUCTIVE: wipes the prefix)
-./run/wine-run        # launch; optional telnet://host argument
-./run/wine-shot x.png # screenshot the window
-./run/wine-kill       # wineserver -k  (NEVER pkill -f)
+
+./run/stage                    # build temp/staged/ from _original/files/
+./run/wine-up [telnet://host]  # does every step below that is missing, then launches
+                               #   --fresh rebuilds the prefix first
+
+# the individual steps, if needed on their own:
+./run/lib/wine/setup.sh        # fetch + install the pinned Bottles runner (no sudo, skips if present)
+./run/lib/wine/prefix.sh       # clean Win7 prefix @192 DPI + payload  (DESTRUCTIVE: wipes the prefix)
+./run/lib/wine/run.sh          # launch; optional telnet://host argument
+./run/lib/wine/shot.sh x.png   # screenshot the window
+./run/lib/wine/kill.sh         # wineserver -k  (NEVER pkill -f)
 ```
 
-Environment knobs live in `run/wine-env.sh`: `RIPTEL_WINEPREFIX`, `RIPTEL_DISPLAY`,
+Environment knobs live in `run/lib/wine/env.sh`: `RIPTEL_WINEPREFIX`, `RIPTEL_DISPLAY`,
 `RIPTEL_PAYLOAD`, `RIPTEL_PYTHON`.
 
 Why each apt package: `imagemagick` = `import`/`convert` (ImageMagick 7 ships suffixed
@@ -92,19 +97,19 @@ maximize, the modal-proof Alt+Enter; `nsis` = `makensis` for the installer.
 
 **Wine itself is not from apt.** Done 2026-09-30 on a fresh Ubuntu 26.04 install: there is no
 system Wine, and the Bottles flatpak ships no runner until launched once, so
-`~/.var/app/com.usebottles.bottles` may not exist at all. `run/wine-setup` drops the pinned
+`~/.var/app/com.usebottles.bottles` may not exist at all. `run/lib/wine/setup.sh` drops the pinned
 runner (`soda-11.0-5`, 155 MB download / ~630 MB on disk) straight into the directory Bottles
 uses — no sudo, no GUI run, and the Bottles GUI picks it up later if wanted. The tarball
 unpacks as `soda-11.0-5-x86_64` and is renamed to the bare runner name.
 ⚠ **Do not `apt install wine`** (10.0 on 26.04). Every measurement in `research/` was taken on
 this exact runner build; a distro Wine makes results non-comparable. Changing `RUNNER_VER` in
-`run/wine-env.sh` is a deliberate act for the same reason.
+`run/lib/wine/env.sh` is a deliberate act for the same reason.
 
 **Where the prefix lives.** `temp/wine/prefix` — `temp/` is gitignored, so it survives reboots
 and sessions but is never committed. ⚠ Do **not** put it in the agent session scratchpad: a new
 session gets a new scratchpad path, so the prefix silently vanishes between sessions.
 
-**What the prefix needs** (all done by `run/wine-prefix`): Windows 7; 192 DPI via `LogPixels`
+**What the prefix needs** (all done by `run/lib/wine/prefix.sh`): Windows 7; 192 DPI via `LogPixels`
 = `0xc0` under **both** `HKCU\Software\Wine\Fonts` and `HKCU\Control Panel\Desktop`;
 `ctl3d32.dll` deleted from `system32`+`syswow64` with `WINEDLLOVERRIDES=ctl3d32=n` so the
 app-local copy wins; payload into `%LocalAppData%\Programs\RIPtel`. **No INI seeding** — see
@@ -112,11 +117,11 @@ Build + test.
 
 ⚠ **This machine differs from the older notes below.** Only `:0` exists (the old box had `:1`).
 Wine reports WM_CLASS `steam_proton`, so match on the window **name** (`RIPtel (No Connection)`)
-when looking a window up. `run/wine-shot.py` uses python-xlib + pillow rather than
+when looking a window up. `run/lib/wine/shot.py` uses python-xlib + pillow rather than
 `import -window`, which cannot capture the OS mouse cursor anyway.
 
 **Sanity check that the whole toolchain is intact:** `./run/stage` must reproduce `RIPTEL.EXE`
-md5 `0ff8df9e…` and `Ripscrip.dll` md5 `8c74f023…`, and `./run/wine-run` must come up windowed
+md5 `0ff8df9e…` and `Ripscrip.dll` md5 `8c74f023…`, and `./run/lib/wine/run.sh` must come up windowed
 at **1280×997** (3440×1440 screen) on the button menu with no licence/nag/tips box.
 Verified end-to-end 2026-09-30.
 
@@ -203,24 +208,18 @@ auto-derives mode 3 and the window opens ~313×308 (stock behaviour; the shipped
 
 ## Build + test (Wine)
 
-The normal loop is four commands (see Bootstrapping above for first-time setup):
+The normal loop is three commands (see Bootstrapping above for first-time setup):
 
 ```
 ./run/stage                                  # _original/files/ -> temp/staged/
-./run/wine-prefix                            # clean prefix + payload (wipes the prefix)
-./run/wine-run telnet://vert.synchro.net     # launch
-./run/wine-kill                              # stop
+./run/wine-up telnet://vert.synchro.net      # sync changed EXE/DLL into the prefix, launch
+./run/lib/wine/kill.sh                       # stop
 ```
 
-To iterate on the binaries only, without rebuilding the prefix, copy over the installed payload
-(`$APPDIR` in `run/wine-env.sh`) and relaunch:
-
-```
-./run/stage
-cp temp/staged/RIPTEL.EXE temp/staged/Ripscrip.dll \
-   temp/wine/prefix/drive_c/users/$USER/AppData/Local/Programs/RIPtel/
-./run/wine-run
-```
+`wine-up` copies `RIPTEL.EXE` / `Ripscrip.dll` over the installed payload (`$APPDIR` in
+`run/lib/wine/env.sh`) when they differ, so binary-only iteration needs no prefix rebuild. Any
+other payload change (INIs, overlays, fonts) needs `./run/wine-up --fresh`, which wipes the
+prefix.
 - ⚠ **Do NOT seed INIs into `%WINDIR%`** — that instruction was for the pre-portable build and is
   now wrong. The payload ships `RIPtel.ini` / `RIPSCRIP.INI` beside `RIPTEL.EXE` and the patched
   profile wrappers resolve them there; `{INSTALLDIR}` no longer exists (`stage.py` asserts its
@@ -236,18 +235,19 @@ cp temp/staged/RIPTEL.EXE temp/staged/Ripscrip.dll \
 
 ### Test harnesses — what to rebuild, and the traps
 
-The **Wine harness is now checked in** as `run/wine-*` (see Bootstrapping) — those are durable and
+The **Wine harness is now checked in** as `run/wine-up` + `run/lib/wine/*` (see Bootstrapping) — those are durable and
 should be edited, not re-invented. Everything else below still lives in the session scratch dir and
 is **disposable**; what is worth keeping is the inventory and the gotchas. Rebuild as needed.
 
 | Helper | What it does |
 |---|---|
-| `run/wine-setup` | **checked in.** install the pinned runner; idempotent |
-| `run/wine-run [telnet://host]` | **checked in.** launch on `$RIPTEL_DISPLAY` (default `:0`); prefer the URL arg over typing |
-| `run/wine-kill` | **checked in.** `wineserver -k` per prefix — see the trap below |
-| `run/wine-shot [out.png]` | **checked in.** list windows / capture via python-xlib+pillow |
-| `run/wine-prefix [payload]` | **checked in.** clean Win7 prefix at 192 DPI, `ctl3d32` deleted from `system32`+`syswow64`, payload into `%LocalAppData%\Programs\RIPtel`. **No INI seeding** — the payload is portable (see Build + test) |
-| ~~`shot.sh`~~ | superseded by `run/wine-shot`. Look the window id up **each time** — it changes per run, and Wine's WM_CLASS is `steam_proton`, so match on the window NAME |
+| `run/wine-up [--fresh] [telnet://host]` | **checked in.** setup/stage/prefix only if missing, sync changed EXE/DLL, kill any running instance, launch |
+| `run/lib/wine/setup.sh` | **checked in.** install the pinned runner; idempotent |
+| `run/lib/wine/run.sh [telnet://host]` | **checked in.** launch on `$RIPTEL_DISPLAY` (default `:0`); prefer the URL arg over typing |
+| `run/lib/wine/kill.sh` | **checked in.** `wineserver -k` per prefix — see the trap below |
+| `run/lib/wine/shot.sh [out.png]` | **checked in.** list windows / capture via python-xlib+pillow |
+| `run/lib/wine/prefix.sh [payload]` | **checked in.** clean Win7 prefix at 192 DPI, `ctl3d32` deleted from `system32`+`syswow64`, payload into `%LocalAppData%\Programs\RIPtel`. **No INI seeding** — the payload is portable (see Build + test) |
+| ~~`shot.sh`~~ | superseded by `run/lib/wine/shot.sh`. Look the window id up **each time** — it changes per run, and Wine's WM_CLASS is `steam_proton`, so match on the window NAME |
 | `xin.py` | XTEST input (`move/click/press/release/key/type/find/activate/resize`), needs `python-xlib` |
 | `sweep.py <winid>` | XTEST-sweeps the pointer across canvas + menu bar and logs every distinct **mouse cursor** the X server displays (size, hotspot, pixel md5) via XFixes `get_cursor_image` — the only way to measure the OS cursor, which `import` cannot capture reliably. Hotspots identify the exact RT_CURSOR resource |
 | `peimp.py` | PE import/section parser (`imports()`, `r2r()`) — enumerate IAT addresses and count `ff15` call sites per API |

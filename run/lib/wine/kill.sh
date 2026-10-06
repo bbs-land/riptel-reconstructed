@@ -6,6 +6,6 @@
 #   -f matches the agent harness's own command line and kills the session shell.
 #   wineserver -k is scoped to $WINEPREFIX and is the safe form.
 set -euo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/wine-env.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 "$RUNNER/bin/wineserver" -k 2>/dev/null || true
-echo "[wine-kill] wineserver -k  ($WINEPREFIX)"
+echo "[wine/kill] wineserver -k  ($WINEPREFIX)"

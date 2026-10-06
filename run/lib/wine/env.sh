@@ -7,7 +7,7 @@
 #   RIPTEL_DISPLAY      override the X display (default :0)
 #   RIPTEL_PAYLOAD      override the payload (default temp/staged)
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 
 RUNNER_VER="soda-11.0-5"
 RUNNERS_DIR="$HOME/.var/app/com.usebottles.bottles/data/bottles/runners"

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+#
+# Bring the Wine test environment up as far as needed, then launch RIPtel.
+#
+#   ./run/wine-up                          ensure everything, launch
+#   ./run/wine-up telnet://vert.synchro.net
+#   ./run/wine-up --fresh [telnet://host]  rebuild the prefix from scratch first
+#
+# Each step is skipped when already done:
+#   1. runner     run/lib/wine/setup.sh   if the pinned runner is missing
+#   2. payload    run/stage               if temp/staged/ has no RIPTEL.EXE
+#   3. prefix     run/lib/wine/prefix.sh  if the prefix has no app (or --fresh; DESTRUCTIVE)
+#   4. binaries   copy RIPTEL.EXE / Ripscrip.dll into the prefix if they differ from the payload
+#   5. launch     run/lib/wine/run.sh     after stopping anything already running in the prefix
+#
+# The individual steps (and shot.sh / kill.sh) live in run/lib/wine/; env knobs in
+# run/lib/wine/env.sh. Never leave a connected BBS window open -- run/lib/wine/kill.sh.
+set -euo pipefail
+LIB="$(dirname "${BASH_SOURCE[0]}")/lib/wine"
+source "$LIB/env.sh"
+
+FRESH=""
+[[ "${1:-}" == "--fresh" ]] && { FRESH=1; shift; }
+
+[[ -x "$WINE" ]] || "$LIB/setup.sh"
+[[ -f "$PAYLOAD/RIPTEL.EXE" ]] || "$REPO/run/stage"
+[[ -z "$FRESH" && -f "$APPDIR/RIPTEL.EXE" ]] || "$LIB/prefix.sh"
+
+for f in RIPTEL.EXE Ripscrip.dll; do
+    if ! cmp -s "$PAYLOAD/$f" "$APPDIR/$f"; then
+        echo "[wine-up] updating $f in prefix"
+        cp "$PAYLOAD/$f" "$APPDIR/$f"
+    fi
+done
+
+"$LIB/kill.sh"
+exec "$LIB/run.sh" "$@"
