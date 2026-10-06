@@ -1616,6 +1616,21 @@ def build(src, dst):
     d.extend(blob + b'\x00' * (new_rawsz - len(blob)))
     print("  [ok] .patch section: stub@0x%x hook@0x%x (rawoff 0x%x)" % (BASE, HOOK, new_rawoff))
 
+    # ---- 6c) Tools popup removed (6b): fix code that finds submenus BY POSITION ----
+    #   Menu bar after the cut: File 0, Edit 1, Connect 2, Options 3, Help 4 (was Tools 4,
+    #   Help 5). GetSubMenu(0x43e56c bar / 0x43e570 right-click) users:
+    #   * Alt+letter popups (0x4078cb..): `T` opened index 4 -- now skip that case outright;
+    #     `0x79` (F10) opened Help at 5 -> 4.
+    #   * toolbench (0x41ac6b..0x41ad36) appends the user's tools (ids 0x12c0+) to submenu 4 of
+    #     both menus. Index 4 is Help now, so use 0x7f: GetSubMenu returns NULL and each block's
+    #     own `test eax,eax; je` skips the append. (Tool hotkeys are not menu-driven.)
+    #   Index 2 users (Connect / bookmarks, 0x414dc7..) and the right-click GetSubMenu(..,0)
+    #   (0x408243) are unaffected.
+    patch(T(0x4079c8), bytes([0x75, 0x39]), bytes([0xeb, 0x39]), "Alt+T popup (Tools) -> skip")
+    patch(T(0x407a09), bytes([0x6a, 0x05]), bytes([0x6a, 0x04]), "F10 popup Help index 5->4")
+    for site in (0x41ac74, 0x41aca5, 0x41acdb, 0x41ad0d):
+        patch(T(site), bytes([0x6a, 0x04]), bytes([0x6a, 0x7f]), "toolbench append @0x%x off" % site)
+
     # web_launch @0x419c3d -> web_open (default browser via ShellExecuteA)
     patch(T(0x419c3d), bytes.fromhex('558bec81ec'),
           b'\xe9' + ((WO - (0x419c3d + 5)) & 0xffffffff).to_bytes(4, 'little'),
@@ -1745,17 +1760,26 @@ def build(src, dst):
                             centered += 1
     print("  [ok] DS_CENTER added to %d dialog templates" % centered)
 
-    # ---- 6b) drop Help > "How to use help" from both menu resources ----
-    #   It was WinHelp's HELP_HELPONHELP (cmd 4, @0x407cf8) -- the viewer's own manual. With help
-    #   now a web page (help_open) it just reopened Contents, so the item goes. Both menus (the
-    #   main one, id 1, and the named one) carry the same Help popup: Contents, Search, How to use
-    #   help (id 16), separator, Software license, ... -- removing it leaves the separators sane.
-    #   Standard MENU template (header 4 bytes; items: WORD flags, WORD id unless MF_POPUP, WSTR).
-    #   The item's bytes are cut, the rest of the template shifted down, the tail zeroed and the
-    #   resource's data-entry Size reduced. The handler for id 16 stays; nothing can reach it.
-    def menu_items(o, size):
-        q = o + 4
-        while q < o + size:
+    # ---- 6b) menu + accelerator removals (RT_MENU / RT_ACCELERATOR in .rsrc) ----
+    #   Two menus carry the same submenus: the menu bar (named) and id 1, whose single "&Menus"
+    #   popup nests File/Edit/Connect/Options/Tools/Help again (the right-click menu).
+    #   Standard MENU template: 4-byte header; items are WORD flags, WORD id unless MF_POPUP
+    #   (0x10), WSTR text; a popup's children follow it and its last child carries MF_END (0x80).
+    #   An item is removed by cutting its bytes (with all children for a popup), shifting the rest
+    #   of the template down, zeroing the tail and reducing the data entry's Size. Neither removed
+    #   item is last at its level, so no MF_END has to move (asserted).
+    #
+    #   * Help > "How to use help" (id 16): WinHelp's HELP_HELPONHELP (@0x407cf8). With help a
+    #     web page (help_open) it only reopened Contents.
+    #   * the whole Tools popup: DOS Prompt, File Manager, Notepad, Write, Web Browser, FTP client,
+    #     Toolbench (editor). They launched 1997-era programs by fixed name or by INI path
+    #     ([setup] WebBrowser/FtpClient), most of which no longer exist; users launch what they
+    #     want themselves. Positional fallout is handled in 6c below.
+    def menu_items(o, end):
+        """Yield (start, stop, flags, id, text) for each item at one level, from o to end;
+        stop includes a popup's children."""
+        q = o
+        while q < end:
             start = q
             fl = struct.unpack('<H', d[q:q+2])[0]; q += 2
             mid = None
@@ -1764,27 +1788,75 @@ def build(src, dst):
             e = q
             while d[e:e+2] != b'\0\0':
                 e += 2
-            yield start, e + 2, fl, mid, d[q:e].decode('utf-16-le')
-            q = e + 2
-    removed = 0
-    for name, ptr in dirnode(0):
-        if name == 4 and (ptr & 0x80000000):
-            for n2, p2 in dirnode(ptr & 0x7fffffff):
-                for n3, p3 in dirnode(p2 & 0x7fffffff):
-                    de = rsrc_raw + (p3 & 0x7fffffff)
-                    drva, dsize = struct.unpack('<II', d[de:de+8])
-                    o = rva2off(drva)
-                    for start, end, fl, mid, text in menu_items(o, dsize):
-                        if text == '&How to use help' and mid == 16:
-                            assert not fl & 0x80, "How to use help is the last item -- MF_END fixup needed"
-                            cut = end - start
-                            d[start:o+dsize-cut] = d[end:o+dsize]
-                            d[o+dsize-cut:o+dsize] = b'\0' * cut
-                            struct.pack_into('<I', d, de + 4, dsize - cut)
-                            removed += 1
-                            break
-    assert removed == 2, "expected 'How to use help' in 2 menus, removed %d" % removed
-    print("  [ok] Help > How to use help removed from %d menus" % removed)
+            text = d[q:e].decode('utf-16-le'); q = e + 2
+            kids = q
+            if fl & 0x10:
+                q = skip_children(q)
+            yield start, q, fl, mid, text, kids
+            if fl & 0x80:
+                return
+    def skip_children(q):
+        for _, stop, _, _, _, _ in menu_items(q, 1 << 30):
+            q = stop
+        return q
+    def find_item(o, end, pred):
+        for start, stop, fl, mid, text, kids in menu_items(o, end):
+            if pred(fl, mid, text):
+                return start, stop, fl
+            if fl & 0x10:
+                hit = find_item(kids, stop, pred)
+                if hit:
+                    return hit
+        return None
+    def resources(rtype):
+        for name, ptr in dirnode(0):
+            if name == rtype and (ptr & 0x80000000):
+                for n2, p2 in dirnode(ptr & 0x7fffffff):
+                    for n3, p3 in dirnode(p2 & 0x7fffffff):
+                        de = rsrc_raw + (p3 & 0x7fffffff)
+                        drva, dsize = struct.unpack('<II', d[de:de+8])
+                        yield de, rva2off(drva), dsize
+    def cut(de, o, dsize, start, stop):
+        n = stop - start
+        d[start:o+dsize-n] = d[stop:o+dsize]
+        d[o+dsize-n:o+dsize] = b'\0' * n
+        struct.pack_into('<I', d, de + 4, dsize - n)
+    MENU_CUTS = (
+        ("Help > How to use help", lambda fl, mid, t: t == '&How to use help' and mid == 16),
+        ("Tools menu",             lambda fl, mid, t: t == '&Tools' and fl & 0x10),
+    )
+    for label, pred in MENU_CUTS:
+        removed = 0
+        for de, o, dsize in resources(4):
+            hit = find_item(o + 4, o + dsize, pred)
+            if hit:
+                start, stop, fl = hit
+                assert not fl & 0x80, "%s is last at its level -- MF_END fixup needed" % label
+                cut(de, o, dsize, start, stop)
+                removed += 1
+        assert removed == 2, "expected %s in 2 menus, removed %d" % (label, removed)
+        print("  [ok] %-34s removed from %d menus" % (label, removed))
+
+    #   Accelerators for the removed Tools commands, or they would survive as hidden shortcuts:
+    #   Alt-J DOS Prompt (20), Alt-W Web Browser (21), Alt-N FTP client (40001),
+    #   Alt-F9 Toolbench (40010). ACCEL = WORD fVirt, key, cmd, pad; the last entry has fVirt
+    #   bit 0x80, which is re-set on the new last entry after the cut.
+    TOOLS_CMDS = {20, 21, 40001, 40010}
+    dropped = 0
+    for de, o, dsize in resources(9):
+        ents = [list(struct.unpack('<HHHH', d[o+8*i:o+8*i+8])) for i in range(dsize // 8)]
+        keep = [e for e in ents if e[2] not in TOOLS_CMDS]
+        if len(keep) == len(ents):
+            continue
+        dropped += len(ents) - len(keep)
+        for e in keep:
+            e[0] &= ~0x80
+        keep[-1][0] |= 0x80
+        blob_ = b''.join(struct.pack('<HHHH', *e) for e in keep)
+        d[o:o+dsize] = blob_ + b'\0' * (dsize - len(blob_))
+        struct.pack_into('<I', d, de + 4, len(blob_))
+    assert dropped == 4, "expected 4 Tools accelerators, dropped %d" % dropped
+    print("  [ok] %-34s x%d" % ("Tools accelerators removed", dropped))
 
     open(dst, 'wb').write(d)
     print("done ->", dst)
