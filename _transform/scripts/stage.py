@@ -73,7 +73,12 @@ PHO_COUNT_OFF = 0x26
 # filesystem two rival copies appear and the app reads whichever matches exactly, which
 # produced stale-settings bugs that looked like rendering faults. Ship exactly one, named
 # the way the app writes it -- _transform/_inner/RIPtel.ini.
-SKIP = {'.gitkeep', 'RIPTEL.INI'}
+#
+# RIPTEL.HLP: replaced by _transform/_inner/riptel.help.html (hlp2html.py). The patched EXE never
+# opens it -- every WinHelpA call goes to help_open (patch_riptel.py) -- and Windows 10/11 have no
+# WinHelp viewer anyway. RIPSCRIP.HLP / MESSAGES.HLP are NOT help files (TeleGrafix string tables
+# the app and engine read at runtime) and must keep shipping.
+SKIP = {'.gitkeep', 'RIPTEL.INI', 'RIPTEL.HLP'}
 
 
 def crlf(data):
@@ -208,7 +213,10 @@ def main():
                                          % (name, line.strip()))
     assert not os.path.exists(os.path.join(out, 'RIPTEL.INI')), \
         "RIPTEL.INI must not ship -- see SKIP"
-    for req in ('RIPtel.ini', 'RIPSCRIP.INI', 'INSTALL.txt'):
+    assert not os.path.exists(os.path.join(out, 'RIPTEL.HLP')), \
+        "RIPTEL.HLP must not ship -- riptel.help.html replaces it, see SKIP"
+    for req in ('RIPtel.ini', 'RIPSCRIP.INI', 'INSTALL.txt', 'riptel.help.html',
+                'RIPSCRIP.HLP', 'MESSAGES.HLP'):
         assert os.path.exists(os.path.join(out, req)), "missing %s (from _transform/_inner/)" % req
     print("[stage] checks: no {INSTALLDIR}, no location keys, one INI spelling")
 

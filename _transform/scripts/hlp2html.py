@@ -4,12 +4,14 @@
 Windows 10/11 ship no WinHelp viewer, so the app's Help menu and F1 buttons are dead there;
 this is the replacement manual.
 
-  hlp2html.py [in.hlp] [out.html]      defaults: _original/files/RIPTEL.HLP ->
-                                       _transform/_inner/riptel.help.html
-  hlp2html.py --dump [in.hlp]          print the parsed topics (debugging)
+  hlp2html.py [--force] [in.hlp] [out.html]   defaults: _original/files/RIPTEL.HLP ->
+                                              _transform/_inner/riptel.help.html
+  hlp2html.py --dump [in.hlp]                 print the parsed topics (debugging)
 
-Referenced by: run manually when the conversion changes; the output is checked in under
-_transform/_inner/ and staged by run/stage like any other overlay file.
+Referenced by: nothing -- a one-time converter, NOT a build step. Its output,
+_transform/_inner/riptel.help.html, has since been hand-edited and is the source now; run/stage
+ships it like any other overlay file. The script refuses to overwrite an existing output unless
+--force is given (which discards those edits).
 
 Only what RIPTEL.HLP actually uses is implemented: uncompressed |TOPIC (|SYSTEM flags 0),
 no phrase compression, text records (0x20) only, old-style |FONT descriptors. Anything else
@@ -590,9 +592,10 @@ class Renderer:
 
 PAGE = '''<!doctype html>
 <!--
-  RIPtel User's Guide -- generated from RIPTEL.HLP by _transform/scripts/hlp2html.py.
-  Do not edit by hand; change the script and regenerate. Installed next to RIPTEL.EXE
-  (_transform/_inner/ overlay) and opened by the Help shortcut in place of WinHelp.
+  RIPtel User's Guide -- converted from RIPTEL.HLP by _transform/scripts/hlp2html.py, then
+  HAND-EDITED: this file is now the source. Re-running hlp2html.py would discard the edits.
+  Installed next to RIPTEL.EXE (_transform/_inner/ overlay); opened by the patched app's Help
+  (help_open in patch_riptel.py) and the installer's Help shortcut, in place of WinHelp.
 -->
 <html lang="en">
 <head>
@@ -791,8 +794,13 @@ def main(argv):
     if argv and argv[0] == '--dump':
         dump(load(argv[1] if len(argv) > 1 else DEFAULT_IN))
         return
+    force = '--force' in argv
+    argv = [a for a in argv if a != '--force']
     src = Path(argv[0]) if argv else DEFAULT_IN
     dst = Path(argv[1]) if len(argv) > 1 else DEFAULT_OUT
+    if dst.exists() and not force:
+        raise SystemExit('%s exists and has been hand-edited since conversion; '
+                         'pass --force to overwrite it' % dst)
     page = Renderer(load(src)).page()
     dst.write_text(page, encoding='utf-8', newline='\n')
     print('%s -> %s (%d bytes)' % (src, dst, len(page.encode('utf-8'))))

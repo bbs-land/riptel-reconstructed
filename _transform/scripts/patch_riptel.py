@@ -194,6 +194,17 @@ def build(src, dst):
     GDI32_STR   = BASE + 0x1000   # "gdi32.dll\0"
     AFRE_STR    = BASE + 0x1020   # "AddFontResourceExA\0" (resolved on demand)
     TTFREL_STR  = BASE + 0x1040   # "\\Ripscrip.ttf\0"
+    SHELL32_STR = BASE + 0x1060   # "shell32.dll\0"    (web_open)
+    SHEXEC_STR  = BASE + 0x1070   # "ShellExecuteA\0"
+    OPEN_STR    = BASE + 0x1080   # "open\0"
+    WOFAIL_STR  = BASE + 0x1090   # web_open failure text (<= 0x6f chars + NUL)
+    HELPNAME_STR = BASE + 0x1100  # "riptel.help.html\0"          (help_open)
+    GOTONAME_STR = BASE + 0x1120  # "riptel.help.goto.html\0"
+    CTXFMT_STR   = BASE + 0x1140  # "#ctx-%lu\0"   (wsprintfA)
+    SEARCH_STR   = BASE + 0x1150  # "#search\0"
+    HEX_STR      = BASE + 0x1160  # "0123456789ABCDEF"
+    HOFAIL_STR   = BASE + 0x1180  # help_open failure text (<= 0x3f chars + NUL)
+    REDIR_STR    = BASE + 0x11C0  # the goto page, wsprintfA(fmt, frag, frag)
 
     # Runtime buffers for the default install / download directory. They live in the DEAD SLACK
     # of the original EULA string in .data (chars 0xC0000040 = writable), which patch 3b already
@@ -1175,6 +1186,360 @@ def build(src, dst):
     """ % (0x41bfe8, 0x41c012)
     b9 = bytes(ks.asm(sauce_open, SO)[0])
 
+    # ---- web_open: open URLs with the system's default handler, not the WebBrowser INI path ----
+    #   0x419c3d  web_launch(engine, url)  cdecl. Reached from Web menu (0x419e47, after the URL
+    #   prompt) AND registered with the RIPscrip engine as callback 0x47 (0x40915a) -- the host's
+    #   "open this URL" command. Stock: read [setup] WebBrowser (global 0x44f8c8), build
+    #   `"<exe>" url`, CreateProcess/WinExec via 0x4199ba, or show "No Web Browser Configured".
+    #   Replaced by a jmp to this stub, so the INI key and the Setup field are simply unused.
+    #
+    #   ShellExecuteA(mainwnd, "open", url, 0, 0, SW_SHOWNORMAL) -- the default browser on Windows,
+    #   xdg-open under Wine. shell32 is not imported, so it is resolved per call via LoadLibraryA
+    #   (IAT 0x45b680) + GetProcAddress (0x45b72c); stateless because .patch is not writable.
+    #   ShellExecute does not guess a scheme the way a browser's address bar does, so input with
+    #   no scheme ("www.x.com", "host:8080") gets "http://" prepended in a stack buffer. A scheme
+    #   is 2+ letters followed by ':' and a non-digit (so "mailto:", "https:" pass; "host:80" and
+    #   "C:\" do not).
+    #   On failure: the app's own timed status box 0x418b1a(hwnd, text, 2000 ms) and clear the
+    #   "launched from web" flag 0x43da4c, as the stock failure paths do.
+    # shell_open(str) cdecl -> ShellExecuteA(mainwnd, "open", str, 0, 0, SW_SHOWNORMAL) result,
+    #   or 0 if shell32/ShellExecuteA could not be resolved. Shared by web_open and help_open.
+    SH = (SO + len(b9) + 3) & ~3
+    shell_open = """
+        push ebp
+        mov  ebp, esp
+        push %d
+        call dword ptr [0x45b680]
+        test eax, eax
+        jz   sh_fail
+        push %d
+        push eax
+        call dword ptr [0x45b72c]
+        test eax, eax
+        jz   sh_fail
+        push 1
+        push 0
+        push 0
+        push dword ptr [ebp+8]
+        push %d
+        push dword ptr [0x44f55c]
+        call eax
+        pop  ebp
+        ret
+    sh_fail:
+        xor  eax, eax
+        pop  ebp
+        ret
+    """ % (SHELL32_STR, SHEXEC_STR, OPEN_STR)
+    b9b = bytes(ks.asm(shell_open, SH)[0])
+
+    WO = (SH + len(b9b) + 3) & ~3
+    web_open = """
+        push ebp
+        mov  ebp, esp
+        sub  esp, 0x410
+        push esi
+        push edi
+        mov  esi, dword ptr [ebp+12]
+        test esi, esi
+        jz   wo_fail
+    wo_trim:
+        cmp  byte ptr [esi], 0x20
+        jne  wo_trimmed
+        inc  esi
+        jmp  wo_trim
+    wo_trimmed:
+        cmp  byte ptr [esi], 0
+        je   wo_fail
+        mov  edi, esi
+    wo_scheme:
+        mov  al, byte ptr [edi]
+        or   al, 0x20
+        cmp  al, 0x61
+        jb   wo_scheme_end
+        cmp  al, 0x7a
+        ja   wo_scheme_end
+        inc  edi
+        jmp  wo_scheme
+    wo_scheme_end:
+        mov  eax, edi
+        sub  eax, esi
+        cmp  eax, 2
+        jb   wo_prefix
+        cmp  byte ptr [edi], 0x3a
+        jne  wo_prefix
+        mov  al, byte ptr [edi+1]
+        cmp  al, 0x30
+        jb   wo_open
+        cmp  al, 0x39
+        ja   wo_open
+    wo_prefix:
+        lea  edi, [ebp-0x410]
+        mov  dword ptr [edi], 0x70747468
+        mov  dword ptr [edi+4], 0x002f2f3a
+        add  edi, 7
+        mov  ecx, 0x3f0
+    wo_copy:
+        mov  al, byte ptr [esi]
+        mov  byte ptr [edi], al
+        test al, al
+        jz   wo_copied
+        inc  esi
+        inc  edi
+        dec  ecx
+        jnz  wo_copy
+        mov  byte ptr [edi], 0
+    wo_copied:
+        lea  esi, [ebp-0x410]
+    wo_open:
+        push esi
+        call %d
+        add  esp, 4
+        cmp  eax, 32
+        jbe  wo_fail
+        mov  eax, 1
+        jmp  wo_done
+    wo_fail:
+        mov  dword ptr [0x43da4c], 0
+        push 2000
+        push %d
+        push dword ptr [0x44f55c]
+        call %d
+        add  esp, 12
+        xor  eax, eax
+    wo_done:
+        pop  edi
+        pop  esi
+        mov  esp, ebp
+        pop  ebp
+        ret
+    """ % (SH, WOFAIL_STR, 0x418b1a)
+    b10 = bytes(ks.asm(web_open, WO)[0])
+
+    # ---- help_open: every WinHelpA call -> riptel.help.html in the default browser ----
+    #   Windows 10/11 ship no WinHelp viewer, so all 51 `call [WinHelpA]` sites (IAT 0x45b8b0:
+    #   Help menu, dialog Help/F1 buttons, and the system-menu TGMENU_HELP(n) command @0x406d95
+    #   used by the demo screens) are redirected here. Same stdcall(hwnd, file, cmd, data) shape,
+    #   so each `ff15 <iat>` becomes `e8 <rel32> 90` and nothing else at the site changes.
+    #   The page is _transform/_inner/riptel.help.html, found next to RIPTEL.EXE via
+    #   GetModuleFileNameA (0x45b71c) -- the `file` argument (riptel.hlp) is ignored.
+    #     HELP_QUIT (2)           -> nothing, return TRUE
+    #     HELP_CONTEXT (1) n      -> #ctx-n   (hlp2html.py emits an anchor per |CTXOMAP id;
+    #                                         an unknown id just shows Contents)
+    #     HELP_KEY/PARTIALKEY (0x101/0x105) "" -> #search;  "word" -> #search?q=word
+    #     anything else (contents, index, help-on-help) -> the page, no fragment
+    #   Opening a FILE with ShellExecute drops any #fragment (Windows and Wine alike), so when a
+    #   fragment is needed this writes riptel.help.goto.html beside the EXE -- a meta-refresh +
+    #   location.replace to riptel.help.html<fragment> -- and opens that instead. The app dir is
+    #   writable by design (per-user install). If the write fails it opens the page without one.
+    #   Frame (kept under one 4 KB page -- no stack probe needed): path @-0x200, fragment @-0x400,
+    #   goto path @-0x600, page text @-0xa00, page length @-0xa04, bytes written @-0xa08.
+    HO = (WO + len(b10) + 3) & ~3
+    help_open = """
+        push ebp
+        mov  ebp, esp
+        sub  esp, 0xa10
+        push ebx
+        push esi
+        push edi
+        cmp  dword ptr [ebp+16], 2
+        je   ho_ok
+        push 0x1f0
+        lea  eax, [ebp-0x200]
+        push eax
+        push 0
+        call dword ptr [0x45b71c]
+        lea  esi, [ebp-0x200]
+        mov  ebx, esi
+    ho_scan:
+        mov  al, byte ptr [esi]
+        test al, al
+        jz   ho_scanned
+        inc  esi
+        cmp  al, 0x5c
+        je   ho_sep
+        cmp  al, 0x2f
+        jne  ho_scan
+    ho_sep:
+        mov  ebx, esi
+        jmp  ho_scan
+    ho_scanned:
+        mov  edi, ebx
+        mov  esi, %d
+    ho_name:
+        mov  al, byte ptr [esi]
+        mov  byte ptr [edi], al
+        inc  esi
+        inc  edi
+        test al, al
+        jnz  ho_name
+
+        lea  edi, [ebp-0x400]
+        mov  byte ptr [edi], 0
+        mov  eax, dword ptr [ebp+16]
+        cmp  eax, 1
+        jne  ho_notctx
+        push dword ptr [ebp+20]
+        push %d
+        push edi
+        call dword ptr [0x45b984]
+        add  esp, 12
+        jmp  ho_frag_done
+    ho_notctx:
+        cmp  eax, 0x101
+        je   ho_key
+        cmp  eax, 0x105
+        jne  ho_frag_done
+    ho_key:
+        mov  esi, %d
+    ho_srch:
+        mov  al, byte ptr [esi]
+        mov  byte ptr [edi], al
+        inc  esi
+        inc  edi
+        test al, al
+        jnz  ho_srch
+        dec  edi
+        mov  esi, dword ptr [ebp+20]
+        test esi, esi
+        jz   ho_frag_done
+        cmp  byte ptr [esi], 0
+        je   ho_frag_done
+        mov  dword ptr [edi], 0x003d713f
+        add  edi, 3
+        mov  ecx, 0x60
+    ho_enc:
+        mov  al, byte ptr [esi]
+        test al, al
+        jz   ho_enc_end
+        inc  esi
+        cmp  al, 0x20
+        jne  ho_enc_1
+        mov  byte ptr [edi], 0x2b
+        inc  edi
+        jmp  ho_enc_next
+    ho_enc_1:
+        mov  ah, al
+        or   ah, 0x20
+        cmp  ah, 0x61
+        jb   ho_enc_2
+        cmp  ah, 0x7a
+        jbe  ho_enc_raw
+    ho_enc_2:
+        cmp  al, 0x30
+        jb   ho_enc_3
+        cmp  al, 0x39
+        jbe  ho_enc_raw
+    ho_enc_3:
+        cmp  al, 0x2d
+        je   ho_enc_raw
+        cmp  al, 0x2e
+        je   ho_enc_raw
+        cmp  al, 0x5f
+        je   ho_enc_raw
+        mov  byte ptr [edi], 0x25
+        movzx edx, al
+        shr  edx, 4
+        mov  dl, byte ptr [edx+%d]
+        mov  byte ptr [edi+1], dl
+        movzx edx, al
+        and  edx, 15
+        mov  dl, byte ptr [edx+%d]
+        mov  byte ptr [edi+2], dl
+        add  edi, 3
+        jmp  ho_enc_next
+    ho_enc_raw:
+        mov  byte ptr [edi], al
+        inc  edi
+    ho_enc_next:
+        dec  ecx
+        jnz  ho_enc
+    ho_enc_end:
+        mov  byte ptr [edi], 0
+    ho_frag_done:
+        lea  esi, [ebp-0x200]
+        cmp  byte ptr [ebp-0x400], 0
+        je   ho_open
+
+        lea  esi, [ebp-0x200]
+        lea  edi, [ebp-0x600]
+        mov  ecx, ebx
+        sub  ecx, esi
+        rep  movsb
+        mov  esi, %d
+    ho_goto:
+        mov  al, byte ptr [esi]
+        mov  byte ptr [edi], al
+        inc  esi
+        inc  edi
+        test al, al
+        jnz  ho_goto
+
+        lea  eax, [ebp-0x400]
+        push eax
+        push eax
+        push %d
+        lea  eax, [ebp-0xa00]
+        push eax
+        call dword ptr [0x45b984]
+        add  esp, 16
+        mov  dword ptr [ebp-0xa04], eax
+
+        push 0
+        push 0x80
+        push 2
+        push 0
+        push 0
+        push 0x40000000
+        lea  eax, [ebp-0x600]
+        push eax
+        call dword ptr [0x45b7ac]
+        cmp  eax, -1
+        je   ho_nogoto
+        mov  ebx, eax
+        push 0
+        lea  eax, [ebp-0xa08]
+        push eax
+        push dword ptr [ebp-0xa04]
+        lea  eax, [ebp-0xa00]
+        push eax
+        push ebx
+        call dword ptr [0x45b7a0]
+        mov  edi, eax
+        push ebx
+        call dword ptr [0x45b6c4]
+        test edi, edi
+        jz   ho_nogoto
+        lea  esi, [ebp-0x600]
+        jmp  ho_open
+    ho_nogoto:
+        lea  esi, [ebp-0x200]
+    ho_open:
+        push esi
+        call %d
+        add  esp, 4
+        cmp  eax, 32
+        ja   ho_ok
+        push 2000
+        push %d
+        push dword ptr [0x44f55c]
+        call %d
+        add  esp, 12
+        xor  eax, eax
+        jmp  ho_done
+    ho_ok:
+        mov  eax, 1
+    ho_done:
+        pop  edi
+        pop  esi
+        pop  ebx
+        mov  esp, ebp
+        pop  ebp
+        ret  16
+    """ % (HELPNAME_STR, CTXFMT_STR, SEARCH_STR, HEX_STR, HEX_STR, GOTONAME_STR, REDIR_STR,
+           SH, HOFAIL_STR, 0x418b1a)
+    b11 = bytes(ks.asm(help_open, HO)[0])
+
     pad4 = b'\x90' * (ED - (LC + len(b4)))
     pad4b = b'\x90' * (LF - (ED + len(b4b)))
     pad4c = b'\x90' * (BI - (LF + len(b4c)))
@@ -1182,9 +1547,12 @@ def build(src, dst):
     pad6 = b'\x90' * (GPS - (GPI + len(b6)))
     pad7 = b'\x90' * (WPS - (GPS + len(b7)))
     pad8 = b'\x90' * (SO - (WPS + len(b8)))
+    pad9 = b'\x90' * (SH - (SO + len(b9)))
+    pad9b = b'\x90' * (WO - (SH + len(b9b)))
+    pad10 = b'\x90' * (HO - (WO + len(b10)))
 
     code = (b1 + pad1 + b2 + pad2 + b3 + pad3 + b4 + pad4 + b4b + pad4b + b4c + pad4c
-            + b5 + pad5 + b6 + pad6 + b7 + pad7 + b8 + pad8 + b9)
+            + b5 + pad5 + b6 + pad6 + b7 + pad7 + b8 + pad8 + b9 + pad9 + b9b + pad9b + b10 + pad10 + b11)
     assert len(code) <= 0xF00, "code overruns the string constants at +0xF00"
     # string constants at fixed offsets referenced by create_stub's DPI-aware injection
     blob = code + b'\x00' * (0xF00 - len(code))
@@ -1199,7 +1567,23 @@ def build(src, dst):
     blob += b'gdi32.dll\x00';            blob += b'\x00' * (0x1020 - len(blob))
     blob += b'AddFontResourceExA\x00';   blob += b'\x00' * (0x1040 - len(blob))
     blob += b'\\Ripscrip.ttf\x00';       blob += b'\x00' * (0x1060 - len(blob))
-    assert len(blob) <= 0x1060, "blob too big for section"
+    blob += b'shell32.dll\x00';          blob += b'\x00' * (0x1070 - len(blob))
+    blob += b'ShellExecuteA\x00';        blob += b'\x00' * (0x1080 - len(blob))
+    blob += b'open\x00';                 blob += b'\x00' * (0x1090 - len(blob))
+    blob += b'Unable to open this address in your default web browser\x00'
+    blob += b'\x00' * (0x1100 - len(blob))
+    blob += b'riptel.help.html\x00';     blob += b'\x00' * (0x1120 - len(blob))
+    blob += b'riptel.help.goto.html\x00'; blob += b'\x00' * (0x1140 - len(blob))
+    blob += b'#ctx-%lu\x00';             blob += b'\x00' * (0x1150 - len(blob))
+    blob += b'#search\x00';              blob += b'\x00' * (0x1160 - len(blob))
+    blob += b'0123456789ABCDEF\x00';     blob += b'\x00' * (0x1180 - len(blob))
+    blob += b'Unable to open the help file in your default web browser\x00'
+    blob += b'\x00' * (0x11C0 - len(blob))
+    blob += (b'<!doctype html><meta charset="utf-8"><title>RIPtel Help</title>'
+             b'<meta http-equiv="refresh" content="0;url=riptel.help.html%s">'
+             b'<script>location.replace("riptel.help.html%s")</script>\x00')
+    assert len(blob) <= 0x1300, "blob too big for section"
+    blob += b'\x00' * (0x1300 - len(blob))
 
     # append a new .patch section (spare header slot exists before first raw data)
     def align(v, a): return (v + a - 1) & ~(a - 1)
@@ -1231,6 +1615,24 @@ def build(src, dst):
     d.extend(b'\x00' * (new_rawoff - len(d)))
     d.extend(blob + b'\x00' * (new_rawsz - len(blob)))
     print("  [ok] .patch section: stub@0x%x hook@0x%x (rawoff 0x%x)" % (BASE, HOOK, new_rawoff))
+
+    # web_launch @0x419c3d -> web_open (default browser via ShellExecuteA)
+    patch(T(0x419c3d), bytes.fromhex('558bec81ec'),
+          b'\xe9' + ((WO - (0x419c3d + 5)) & 0xffffffff).to_bytes(4, 'little'),
+          "web_launch -> ShellExecute default")
+
+    # every `call [WinHelpA]` in the ORIGINAL .text -> help_open (TEXT_LO/HI keep the scan out of
+    # .patch). 51 sites -- see help_open above.
+    sites = []
+    i = d.find(b'\xff\x15\xb0\xb8\x45\x00', TEXT_LO, TEXT_HI)
+    while i != -1:
+        sites.append(i)
+        i = d.find(b'\xff\x15\xb0\xb8\x45\x00', i + 6, TEXT_HI)
+    assert len(sites) == 51, "expected 51 WinHelpA call sites, found %d" % len(sites)
+    for off in sites:
+        site = T2V(off)
+        d[off:off+6] = b'\xe8' + ((HO - (site + 5)) & 0xffffffff).to_bytes(4, 'little') + b'\x90'
+    print("  [ok] %-34s x%d" % ("WinHelpA -> help_open", len(sites)))
 
     # redirect every LoadCursorA site -> fixed-size cursor wrapper (LC is already a runtime VA)
     for site in (0x41503e, 0x4159aa, 0x416b14, 0x420c0b, 0x420c4e):
@@ -1342,6 +1744,47 @@ def build(src, dst):
                             struct.pack_into('<I', d, soff, style | 0x800)
                             centered += 1
     print("  [ok] DS_CENTER added to %d dialog templates" % centered)
+
+    # ---- 6b) drop Help > "How to use help" from both menu resources ----
+    #   It was WinHelp's HELP_HELPONHELP (cmd 4, @0x407cf8) -- the viewer's own manual. With help
+    #   now a web page (help_open) it just reopened Contents, so the item goes. Both menus (the
+    #   main one, id 1, and the named one) carry the same Help popup: Contents, Search, How to use
+    #   help (id 16), separator, Software license, ... -- removing it leaves the separators sane.
+    #   Standard MENU template (header 4 bytes; items: WORD flags, WORD id unless MF_POPUP, WSTR).
+    #   The item's bytes are cut, the rest of the template shifted down, the tail zeroed and the
+    #   resource's data-entry Size reduced. The handler for id 16 stays; nothing can reach it.
+    def menu_items(o, size):
+        q = o + 4
+        while q < o + size:
+            start = q
+            fl = struct.unpack('<H', d[q:q+2])[0]; q += 2
+            mid = None
+            if not fl & 0x10:
+                mid = struct.unpack('<H', d[q:q+2])[0]; q += 2
+            e = q
+            while d[e:e+2] != b'\0\0':
+                e += 2
+            yield start, e + 2, fl, mid, d[q:e].decode('utf-16-le')
+            q = e + 2
+    removed = 0
+    for name, ptr in dirnode(0):
+        if name == 4 and (ptr & 0x80000000):
+            for n2, p2 in dirnode(ptr & 0x7fffffff):
+                for n3, p3 in dirnode(p2 & 0x7fffffff):
+                    de = rsrc_raw + (p3 & 0x7fffffff)
+                    drva, dsize = struct.unpack('<II', d[de:de+8])
+                    o = rva2off(drva)
+                    for start, end, fl, mid, text in menu_items(o, dsize):
+                        if text == '&How to use help' and mid == 16:
+                            assert not fl & 0x80, "How to use help is the last item -- MF_END fixup needed"
+                            cut = end - start
+                            d[start:o+dsize-cut] = d[end:o+dsize]
+                            d[o+dsize-cut:o+dsize] = b'\0' * cut
+                            struct.pack_into('<I', d, de + 4, dsize - cut)
+                            removed += 1
+                            break
+    assert removed == 2, "expected 'How to use help' in 2 menus, removed %d" % removed
+    print("  [ok] Help > How to use help removed from %d menus" % removed)
 
     open(dst, 'wb').write(d)
     print("done ->", dst)

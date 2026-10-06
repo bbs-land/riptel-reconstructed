@@ -118,7 +118,7 @@ Section "RIPtel" SecMain
 
   ; whole staged payload: RIPTEL.EXE, Ripscrip.dll, Ctl3d32.dll (app-local — the stock DLL's
   ; "must live in the Windows system directory" check is patched out), FONTS\, ICONS\,
-  ; Files\, help files, licenses, readme, blanked riptel.pho
+  ; Files\, riptel.help.html, licenses, readme, blanked riptel.pho
   File /r "${PAYLOAD}\*.*"
 
   ; the app needs Files\ to exist for downloads/uploads even though it ships empty
@@ -127,14 +127,18 @@ Section "RIPtel" SecMain
   !insertmacro SeedIni "RIPTEL.INI"
   !insertmacro SeedIni "RIPSCRIP.INI"
 
-  ; Shortcuts. NOTE: RIPSCRIP.HLP and MESSAGES.HLP are NOT WinHelp files — they are
-  ; TeleGrafix string-table resources (see research/reverse-engineering.md), so WinHelp
-  ; cannot open them and they get no shortcut. RIPTEL.HLP is the only real help file.
+  ; Shortcuts. Help is riptel.help.html (RIPTEL.HLP converted by hlp2html.py) and opens in
+  ; the default browser -- Windows 10/11 have no WinHelp viewer.
+  ;   * Any help link/shortcut added here must target $INSTDIR\riptel.help.html, never a .HLP:
+  ;     RIPTEL.HLP is no longer shipped (stage.py SKIP), and the app itself opens the HTML.
+  ;   * No help registration is needed -- no HKLM/HKCU ...\Windows\Help entry, no winhlp32
+  ;     association. The app finds riptel.help.html next to RIPTEL.EXE by itself.
+  ;   * RIPSCRIP.HLP and MESSAGES.HLP are NOT help files (TeleGrafix string tables the app reads
+  ;     at runtime, see research/): they ship, but get no shortcut.
   CreateDirectory "$SMPROGRAMS\${SHORTNAME}"
   CreateShortcut "$SMPROGRAMS\${SHORTNAME}\${APPNAME}.lnk" \
                  "$INSTDIR\RIPTEL.EXE" "" "$INSTDIR\RIPTEL.EXE" 0
-  CreateShortcut "$SMPROGRAMS\${SHORTNAME}\RIPtel Help.lnk" \
-                 "$WINDIR\winhlp32.exe" '"$INSTDIR\RIPTEL.HLP"' "$INSTDIR\RIPTEL.HLP" 0
+  CreateShortcut "$SMPROGRAMS\${SHORTNAME}\RIPtel Help.lnk" "$INSTDIR\riptel.help.html"
   ; open the install folder in Explorer — the app writes its files here, so users need to
   ; be able to get at them easily (captures, downloads, phone book)
   CreateShortcut "$SMPROGRAMS\${SHORTNAME}\RIPtel Folder.lnk" \

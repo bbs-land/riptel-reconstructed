@@ -10,7 +10,7 @@ original binaries.
 
 | File | Original MD5 | Patched MD5 | What changed |
 |------|--------------|-------------|--------------|
-| `RIPTEL.EXE`   | `3e343f33…` | `0ff8df9e…` | registration, time-bomb, windowed launch, nag, dialogs, license text, telnet fixes, mouse-pointer size, portable settings, no startup licence/tips screens, default folders, RIPscrip-file open fixes |
+| `RIPTEL.EXE`   | `3e343f33…` | `d2ca6159…` | registration, time-bomb, windowed launch, nag, dialogs, license text, telnet fixes, mouse-pointer size, portable settings, no startup licence/tips screens, default folders, RIPscrip-file open fixes, help and web links open in the default browser |
 | `Ripscrip.dll` | `bade8b1f…` | `8c74f023…` | smooth scaling, mouse-pointer size, frame pacing, 80×25 text, font-scale + edge fixes, portable settings, stage-space fixes, CP437 terminal font |
 | `Ctl3d32.dll`  | (v2.31)     | `656243be…` | loads from the app folder instead of the Windows system dir |
 
@@ -111,6 +111,27 @@ also shipped modified — see "Screen transitions" below; they are content, not 
   "Screen transitions" below.)
 - **The original's "Video Configuration Suggestion" warning is suppressed** — it appeared on any
   high-resolution display and had no bearing on this build.
+
+## Help and web links
+
+- **Help works again, in your web browser.** The original help was a WinHelp file, and Windows
+  10 and 11 have no WinHelp viewer at all, so every Help command did nothing. The manual has been
+  converted to a single web page, `riptel.help.html`, installed next to the program. Help >
+  Contents, the Help buttons in dialogs, and the help buttons on the built-in demo screens all
+  open it in your default browser, at the topic they always pointed to. The page has a keyword
+  Index and a full-text Search, and works offline.
+- **Help > Search for help on... opens the guide's Search page.** In the original it showed
+  WinHelp's search dialog; under Wine it did nothing at all.
+- **Help > How to use help is gone.** It described the old WinHelp viewer.
+- **Web addresses open in your default browser.** File > Web and links a BBS sends used to need
+  a browser program configured by hand in Setup (and failed with "No Web Browser Configured"
+  otherwise). They now use whatever browser your system is set to use. An address typed without
+  `http://` works too. The Web Browser setting in Setup is no longer used.
+- **The Start-menu "RIPtel Help" shortcut opens the web page** instead of the missing WinHelp
+  viewer.
+- **`RIPTEL.HLP` is no longer installed** — the web page replaces it completely.
+  (`RIPSCRIP.HLP` and `MESSAGES.HLP` are still installed: despite the name they are data files
+  the program reads, not help.)
 
 ## Opening a RIPscrip file
 

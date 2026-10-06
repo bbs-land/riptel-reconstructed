@@ -242,6 +242,9 @@ Notes:
   unreachable from the Start Menu — worth adding in the replacement installer.
 - `WINHLP32.EXE` does not ship with Windows Vista and later; the Help shortcut is dead on modern
   Windows unless the `.HLP` files are converted (planned separately) or the KB917607 shim is present.
+  **Resolved 2026-10-06:** `RIPTEL.HLP` → `riptel.help.html` (`hlp2html.py`), opened by the patched
+  app (`help_open`) and the new installer's shortcut; `RIPTEL.HLP` is no longer staged (stage.py
+  SKIP) and no help registration is needed.
 
 ---
 

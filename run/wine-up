@@ -10,7 +10,8 @@
 #   1. runner     run/lib/wine/setup.sh   if the pinned runner is missing
 #   2. payload    run/stage               if temp/staged/ has no RIPTEL.EXE
 #   3. prefix     run/lib/wine/prefix.sh  if the prefix has no app (or --fresh; DESTRUCTIVE)
-#   4. binaries   copy RIPTEL.EXE / Ripscrip.dll into the prefix if they differ from the payload
+#   4. binaries   copy RIPTEL.EXE / Ripscrip.dll / riptel.help.html into the prefix if they
+#                 differ from the payload (INIs are NOT synced: the app rewrites its own)
 #   5. launch     run/lib/wine/run.sh     after stopping anything already running in the prefix
 #
 # The individual steps (and shot.sh / kill.sh) live in run/lib/wine/; env knobs in
@@ -26,7 +27,7 @@ FRESH=""
 [[ -f "$PAYLOAD/RIPTEL.EXE" ]] || "$REPO/run/stage"
 [[ -z "$FRESH" && -f "$APPDIR/RIPTEL.EXE" ]] || "$LIB/prefix.sh"
 
-for f in RIPTEL.EXE Ripscrip.dll; do
+for f in RIPTEL.EXE Ripscrip.dll riptel.help.html; do
     if ! cmp -s "$PAYLOAD/$f" "$APPDIR/$f"; then
         echo "[wine-up] updating $f in prefix"
         cp "$PAYLOAD/$f" "$APPDIR/$f"

@@ -121,7 +121,7 @@ when looking a window up. `run/lib/wine/shot.py` uses python-xlib + pillow rathe
 `import -window`, which cannot capture the OS mouse cursor anyway.
 
 **Sanity check that the whole toolchain is intact:** `./run/stage` must reproduce `RIPTEL.EXE`
-md5 `0ff8df9e…` and `Ripscrip.dll` md5 `8c74f023…`, and `./run/lib/wine/run.sh` must come up windowed
+md5 `d2ca6159…` and `Ripscrip.dll` md5 `8c74f023…`, and `./run/lib/wine/run.sh` must come up windowed
 at **1280×997** (3440×1440 screen) on the button menu with no licence/nag/tips box.
 Verified end-to-end 2026-09-30.
 
@@ -369,6 +369,30 @@ Cracks & cosmetics:
 - Registered name: embed `"RIPtel User\0"`@0x447ca8 (over dead "Unregistered evaluation edition"); About @0x40a1c3 `74 1c`→`eb 1c`, name ptr @0x40a1e1 →0x447ca8.
 - High-res perf nag: @0x409e07 `7c 4b`→`eb 4b`.
 - DS_CENTER OR'd into 15 dialog templates (.rsrc walk).
+
+Help & web hand-off (2026-10-06; all in `.patch`, strings at +0x1060..+0x1300):
+- `shell_open(str)` cdecl → `ShellExecuteA(mainwnd 0x44f55c, "open", str, 0, 0, SW_SHOWNORMAL)`;
+  shell32 is not imported, so resolved per call via LoadLibraryA (IAT 0x45b680) + GetProcAddress
+  (0x45b72c). Returns the ShellExecute result (>32 = ok) or 0.
+- `web_open`: `web_launch(engine, url)`@0x419c3d → `jmp`. Reached from File > Web (0x419e47, after
+  the URL prompt; URL also saved as `[history] LastWebURL`) **and** registered with the engine as
+  callback 0x47 @0x40915a (host-sent URLs). Stock read `[setup] WebBrowser` (global 0x44f8c8) and
+  ran `"<exe>" url` through the launcher 0x4199ba (CreateProcessA@0x419a53 / WinExec@0x419aa0).
+  Prepends `http://` unless the input starts with a scheme (2+ letters, `:`, non-digit — so
+  `host:8080` and `C:\` get the prefix). Failure: timed status box 0x418b1a(hwnd, text, 2000) and
+  clears 0x43da4c (the "launched from web" flag the stock failure paths clear). FTP launcher
+  (0x419b33, `[setup] FtpClient`) untouched.
+- `help_open`: all 51 `call [WinHelpA]` (IAT 0x45b8b0) → `call help_open; nop` (same stdcall
+  shape). Includes the system-menu `TGMENU_HELP(n)` handler @0x406d95 (DEF files, e.g.
+  `TELQUEST.DEF CMD1=TGMENU_HELP(1045)`) → `WinHelp(HELP_CONTEXT, n)`@0x406e31. Ignores the
+  passed file; opens `riptel.help.html` beside the EXE (GetModuleFileNameA 0x45b71c).
+  HELP_QUIT → no-op; HELP_CONTEXT n → `#ctx-n`; HELP_KEY/PARTIALKEY → `#search[?q=word]`; else
+  no fragment. **ShellExecute on a file path drops `#fragment`** (Windows and Wine), so with a
+  fragment it writes `riptel.help.goto.html` (meta refresh + `location.replace`) beside the EXE
+  and opens that. Frame kept < 4 KB (no stack probe).
+- Help > "How to use help" (id 16, HELP_HELPONHELP @0x407cf8) cut from both RT_MENU templates;
+  the rest of each template is shifted down and the data-entry size reduced.
+- Wine: `.html`/`http` → `winebrowser.exe "%1"` → `xdg-open`; verified in the prefix.
 
 **Negative findings — verified ABSENT, do not go looking again:**
 - **No self-integrity / checksum test** anywhere in RIPTEL.EXE. The patched binary is never
